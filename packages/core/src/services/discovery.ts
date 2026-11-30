@@ -171,8 +171,9 @@ export class DiscoveryService {
   }
 
   annotate(s: { id: string; name: string }, item: NovelSummary): SearchHit {
-    const row = this.db.get<{ id: number; in_library: number }>('SELECT id, in_library FROM novels WHERE source_id = ? AND url = ?', s.id, normalizeUrl(item.url));
-    return { ...item, sourceId: s.id, sourceName: s.name, novelId: row?.id ?? null, inLibrary: !!row?.in_library };
+    const row = this.db.get<{ id: number; in_library: number; cover_url: string | null; author: string | null }>('SELECT id, in_library, cover_url, author FROM novels WHERE source_id = ? AND url = ?', s.id, normalizeUrl(item.url));
+    // sources whose result lists carry no cover still show the cover Folio already knows
+    return { ...item, coverUrl: item.coverUrl ?? row?.cover_url ?? undefined, author: item.author ?? row?.author ?? undefined, sourceId: s.id, sourceName: s.name, novelId: row?.id ?? null, inLibrary: !!row?.in_library };
   }
 }
 

@@ -7,6 +7,10 @@ computer or server is needed once it is installed, and downloaded chapters are r
 It is built with [Capacitor](https://capacitorjs.com/), which wraps the same React interface
 used in the browser in a native iOS app.
 
+## No Mac?
+
+GitHub can build, sign and upload the app for you: see [PUBLISHING.md](PUBLISHING.md).
+
 ## What you need
 
 - A Mac with **Xcode 16** or newer (iOS apps can only be built and signed on a Mac).
@@ -39,7 +43,7 @@ npm run ios:open
 
 1. Select the **App** target, open **Signing & Capabilities**, tick *Automatically manage
    signing* and choose your **Team** (your Apple ID).
-2. Change the **Bundle Identifier** from `app.folio.reader` to something unique to you, for
+2. Change the **Bundle Identifier** from `com.goldenforex.folio` to something unique to you, for
    example `com.yourname.folio`. Also put it in `packages/mobile/capacitor.config.ts` as `appId`.
 3. Pick your iPhone (connected by cable or on the same Wi-Fi) or a simulator at the top, then
    press **Run** (⌘R).

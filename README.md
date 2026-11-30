@@ -88,7 +88,8 @@ updates, with offline reading. Build it on a Mac with Xcode:
 npm install && npm run ios:build && npm run ios:open
 ```
 
-See [docs/IOS.md](docs/IOS.md) for signing, running on your phone, trying it with the test site
+No Mac? GitHub builds and uploads it to the App Store for you: see
+[docs/PUBLISHING.md](docs/PUBLISHING.md). See [docs/IOS.md](docs/IOS.md) for signing, running on your phone, trying it with the test site
 and App Store notes.
 
 ## Technology
