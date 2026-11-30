@@ -43,10 +43,20 @@ export function findCardGroups(page: Page): CardGroup[] {
       item = parent;
     }
   }
-  return [...groups.values()]
+  const found = [...groups.values()]
     .map((g) => ({ items: g.items, selector: `${selectorFor(g.parent)} > ${sigSelector(g.items[0])}` }))
     .filter((g) => g.items.length >= 2)
     .sort((a, b) => b.items.length - a.items.length);
+  if (found.length) return found;
+  // A single result (e.g. a search with one hit): a linked heading with an image nearby.
+  const singles: Element[] = [];
+  for (const h of Array.from(page.document.querySelectorAll('h2 a[href], h3 a[href], h4 a[href], h5 a[href]'))) {
+    if (h.closest('nav, header, footer, aside, .sidebar, .widget, .breadcrumb')) continue;
+    let card: Element | null = h.parentElement;
+    for (let depth = 0; card && depth < 5 && !card.querySelector('img'); depth++) card = card.parentElement;
+    if (card && card.querySelector('img') && card.tagName !== 'BODY' && !singles.some((s) => s.contains(card!) || card!.contains(s))) singles.push(card);
+  }
+  return singles.length ? [{ items: singles, selector: singles.length === 1 ? selectorFor(singles[0]) : sigSelector(singles[0]) }] : [];
 }
 
 function bestLink(item: Element, page: Page): { url?: string; title?: string } {

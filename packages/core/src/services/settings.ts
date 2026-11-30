@@ -50,7 +50,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   updates: { intervalHours: 12, autoDownload: false, notify: true, concurrency: 2, lastRunAt: null },
   downloads: { concurrency: 2, retries: 3 },
   cache: { maxCachedChapters: 400 },
-  reader: { theme: 'dark', fontFamily: 'Literata', fontSize: 19, lineHeight: 1.75, paragraphSpacing: 1, margins: 20, maxWidth: 720, textAlign: 'left', prefetchNext: true, tapToToggle: true },
+  reader: { theme: 'dark', fontFamily: 'serif', fontSize: 19, lineHeight: 1.75, paragraphSpacing: 1, margins: 20, maxWidth: 720, textAlign: 'left', prefetchNext: true, tapToToggle: true },
   library: { sort: 'lastRead', display: 'grid', showUnreadBadge: true },
   app: { theme: 'system' },
 };

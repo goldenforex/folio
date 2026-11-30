@@ -237,7 +237,7 @@ export class NovelService {
 
   /** Open a novel by source + URL, fetching details the first time. */
   async open(sourceId: string, url: string, summary?: Partial<NovelSummary>): Promise<{ novel: NovelDTO; errors: Array<{ operation: string; code: string; message: string }> }> {
-    const id = this.ensure(sourceId, { url, title: summary?.title ?? url, ...summary });
+    const id = this.ensure(sourceId, { ...summary, url, title: summary?.title || url });
     const n = this.require(id);
     if (!n.detailsFetchedAt || !n.chaptersFetchedAt) {
       const r = await this.refresh(id, { details: !n.detailsFetchedAt, chapters: !n.chaptersFetchedAt });
