@@ -3,19 +3,19 @@
  * file or metadata JSON. Only content already stored locally is exported unless the caller
  * asks to fetch missing chapters first. Exports are for content the user may reproduce.
  */
-import { createHash } from 'node:crypto';
 import { zipSync, strToU8 } from 'fflate';
 import { Database } from '../db/database';
 import { ContentService } from './content';
 import { NovelService, type NovelDTO, type ChapterDTO } from './novels';
 import { ImageService } from './images';
+import { sha1Hex, utf8 } from '../util/bytes';
 
 export type ExportFormat = 'epub' | 'txt' | 'html' | 'json';
 
 export interface ExportResult {
   filename: string;
   contentType: string;
-  body: Buffer;
+  body: Uint8Array;
   included: number;
   missing: number;
 }
@@ -64,7 +64,7 @@ export class ExportService {
     const items: Array<{ ch: ChapterDTO; html: string; title: string }> = [];
     let missing = 0;
     for (const ch of chapters) {
-      let stored = this.content.stored(ch.id);
+      let stored = await this.content.stored(ch.id);
       if (!stored && fetchMissing) {
         try {
           stored = await this.content.fetchAndStore(ch.id, 'cache');
@@ -86,7 +86,7 @@ export class ExportService {
     if (format === 'json') {
       const novel = this.novels.require(novelId);
       const chapters = this.novels.chapters(novelId).map((c) => ({ title: c.title, number: c.number, url: c.url, publishedAt: c.publishedAt, read: c.read }));
-      const body = Buffer.from(JSON.stringify({ format: 'folio-novel-metadata/1', exportedAt: new Date().toISOString(), novel: { title: novel.title, author: novel.author, url: novel.url, source: novel.sourceId, coverUrl: novel.coverUrl, description: novel.description, altTitles: novel.altTitles, genres: novel.genres, tags: novel.tags, status: novel.status }, chapters }, null, 2));
+      const body = utf8(JSON.stringify({ format: 'folio-novel-metadata/1', exportedAt: new Date().toISOString(), novel: { title: novel.title, author: novel.author, url: novel.url, source: novel.sourceId, coverUrl: novel.coverUrl, description: novel.description, altTitles: novel.altTitles, genres: novel.genres, tags: novel.tags, status: novel.status }, chapters }, null, 2));
       return { filename: `${safeFilename(novel.title)}.json`, contentType: 'application/json', body, included: chapters.length, missing: 0 };
     }
     const { novel, items, missing } = await this.collect(novelId, opts.chapterIds, opts.fetchMissing);
@@ -94,7 +94,7 @@ export class ExportService {
     if (format === 'txt') {
       const header = [novel.title, novel.author ? `by ${novel.author}` : '', '', novel.description ?? '', '', `Source: ${novel.url}`, ''].join('\n');
       const body = header + '\n' + items.map((i) => `${'='.repeat(60)}\n${i.title}\n${'='.repeat(60)}\n\n${htmlToText(i.html)}\n`).join('\n');
-      return { filename: `${base}.txt`, contentType: 'text/plain; charset=utf-8', body: Buffer.from(body, 'utf8'), included: items.length, missing };
+      return { filename: `${base}.txt`, contentType: 'text/plain; charset=utf-8', body: utf8(body), included: items.length, missing };
     }
     if (format === 'html') {
       const toc = items.map((i, k) => `<li><a href="#ch${k + 1}">${esc(i.title)}</a></li>`).join('');
@@ -102,13 +102,13 @@ export class ExportService {
       const doc = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(novel.title)}</title><style>${CSS} body{max-width:42em;margin:2em auto;padding:0 1em} section{page-break-before:always}</style></head><body>
 <header class="title-page"><h1>${esc(novel.title)}</h1>${novel.author ? `<p class="author">${esc(novel.author)}</p>` : ''}${novel.description ? `<p class="meta">${esc(novel.description).replace(/\n\n/g, '<br><br>')}</p>` : ''}<p class="meta">Source: ${esc(novel.url)}</p></header>
 <nav><h2>Contents</h2><ol>${toc}</ol></nav>${chapters}</body></html>`;
-      return { filename: `${base}.html`, contentType: 'text/html; charset=utf-8', body: Buffer.from(doc, 'utf8'), included: items.length, missing };
+      return { filename: `${base}.html`, contentType: 'text/html; charset=utf-8', body: utf8(doc), included: items.length, missing };
     }
     return { filename: `${base}.epub`, contentType: 'application/epub+zip', body: await this.epub(novel, items), included: items.length, missing };
   }
 
-  private async epub(novel: NovelDTO, items: Array<{ ch: ChapterDTO; html: string; title: string }>): Promise<Buffer> {
-    const uid = `urn:uuid:${createHash('sha1').update(`${novel.sourceId}|${novel.url}`).digest('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*/, '$1-$2-$3-$4-$5')}`;
+  private async epub(novel: NovelDTO, items: Array<{ ch: ChapterDTO; html: string; title: string }>): Promise<Uint8Array> {
+    const uid = `urn:uuid:${sha1Hex(`${novel.sourceId}|${novel.url}`).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*/, '$1-$2-$3-$4-$5')}`;
     const modified = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
     let cover: { name: string; type: string; data: Uint8Array } | null = null;
     if (novel.coverUrl) {
@@ -150,6 +150,6 @@ export class ExportService {
     files['OEBPS/content.opf'] = strToU8(
       `<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">${uid}</dc:identifier><dc:title>${esc(novel.title)}</dc:title>${novel.author ? `<dc:creator>${esc(novel.author)}</dc:creator>` : ''}<dc:language>en</dc:language>${novel.description ? `<dc:description>${esc(novel.description)}</dc:description>` : ''}${subjects}<dc:source>${esc(novel.url)}</dc:source><meta property="dcterms:modified">${modified}</meta>${cover ? '<meta name="cover" content="cover-image"/>' : ''}</metadata><manifest>${manifest}</manifest><spine toc="ncx">${spine}</spine></package>`
     );
-    return Buffer.from(zipSync(files as any, { level: 6 }));
+    return zipSync(files as any, { level: 6 });
   }
 }

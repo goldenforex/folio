@@ -120,13 +120,29 @@ Novels are not deleted when their source is uninstalled, so downloads stay reada
 
 ## 4. Server (`packages/server`)
 
-REST endpoints under `/api` (see `src/app.ts`), Server-Sent Events at `/api/events` for
+REST endpoints under `/api` (the shared router in `packages/core/src/api/router.ts`), Server-Sent Events at `/api/events` for
 downloads, update progress and library changes, an image proxy with a sandbox CSP, and file
 responses for exports and backups. Local-only hardening: binds to 127.0.0.1, rejects foreign
 `Host` headers (DNS rebinding), cross-origin writes, and non-JSON bodies on mutating routes
 (CSRF).
 
-## 5. Frontend (`packages/web`)
+## 5. Platforms
+
+The core is platform-neutral (no Node built-ins). `createFolioCore(platform)` takes:
+
+| Platform piece | Node (`@folio/core/node`) | iOS (`@folio/mobile`) |
+| --- | --- | --- |
+| `DatabaseDriver` | `node:sqlite` | sql.js (SQLite in WebAssembly), snapshot saved to a file |
+| `BlobStore` (chapter text, cached pages, images) | SQLite `blobs` table | Files, indexed in `blobs` |
+| `Transport` (one HTTP exchange, no redirects) | undici with pinned, SSRF-checked DNS | Capacitor native HTTP |
+| HTML parser (`#html` import condition in the engine) | jsdom | WebKit `DOMParser` |
+| Bundled repository | `sources/` on disk | none |
+
+The API routes live in `@folio/core/api` (a framework-free router). The server mounts it under
+`/api`; the iOS app calls it in-process through the UI's platform layer
+(`packages/web/src/platform.ts`).
+
+## 6. Frontend (`packages/web`)
 
 Mobile-first React app with bottom navigation (a side rail on wide screens): Home, Discover,
 Library, Updates, Extensions, Settings, plus the novel page, reader, source detail, source

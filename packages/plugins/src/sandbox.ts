@@ -6,13 +6,15 @@
  * file system, timers, process or host objects, a memory cap and a CPU deadline per call.
  * The host keeps the parsed document; the script queries it through a JSON bridge.
  */
-import { getQuickJS, shouldInterruptAfterDeadline, type QuickJSContext, type QuickJSRuntime, type QuickJSWASMModule } from 'quickjs-emscripten';
+import { newQuickJSWASMModuleFromVariant, shouldInterruptAfterDeadline, type QuickJSContext, type QuickJSRuntime, type QuickJSWASMModule } from 'quickjs-emscripten-core';
+import RELEASE_SYNC from '@jitl/quickjs-wasmfile-release-sync';
 import { Page, evalStrings, parseChapterNumber, parseDate, textOf, jsonPath } from '@folio/engine';
 import { SourceError } from './types';
 
 let modulePromise: Promise<QuickJSWASMModule> | undefined;
 function quickjs(): Promise<QuickJSWASMModule> {
-  modulePromise ??= getQuickJS();
+  // only the synchronous release build is used (keeps the iOS bundle small)
+  modulePromise ??= newQuickJSWASMModuleFromVariant(RELEASE_SYNC);
   return modulePromise;
 }
 

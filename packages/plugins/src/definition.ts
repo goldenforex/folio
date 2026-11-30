@@ -196,7 +196,7 @@ export function validateDefinition(input: unknown): { definition?: SourceDefinit
   }
   if (d.script !== undefined) {
     if (typeof d.script !== 'string') errors.push('script: must be a string');
-    else if (Buffer.byteLength(d.script) > MAX_SCRIPT_BYTES) errors.push(`script: larger than ${MAX_SCRIPT_BYTES / 1024} KB`);
+    else if (new TextEncoder().encode(d.script).length > MAX_SCRIPT_BYTES) errors.push(`script: larger than ${MAX_SCRIPT_BYTES / 1024} KB`);
   }
   return errors.length ? { errors } : { definition: d, errors };
 }

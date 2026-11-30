@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronRight, Download, HardDrive, History as HistoryIcon, Upload } from 'lucide-react';
 import { api, type StorageInfo } from '../api';
+import { platform } from '../platform';
 import { Spinner, Switch, TopBar, useConfirm, useErrorToast, useToast } from '../components/ui';
 import { bytes, download, FONT_STACKS, timeAgo, useSettings } from '../hooks';
 
@@ -42,11 +43,8 @@ export default function Settings() {
   });
   const restore = useMutation({
     mutationFn: async (f: File) => {
-      const buf = await f.arrayBuffer();
-      const res = await fetch('/api/backup/restore', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: buf });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error?.message ?? 'Restore failed');
-      return data as { sources: number; novels: number; chapters: number; bookmarks: number; errors: string[] };
+      const buf = new Uint8Array(await f.arrayBuffer());
+      return api.upload<{ sources: number; novels: number; chapters: number; bookmarks: number; errors: string[] }>('/backup/restore', buf);
     },
     onSuccess: (r) => {
       toast(`Restored ${r.novels} novels, ${r.chapters} chapters, ${r.bookmarks} bookmarks, ${r.sources} sources${r.errors.length ? ` (${r.errors.length} errors)` : ''}`, r.errors.length ? 'error' : 'success');
@@ -106,7 +104,7 @@ export default function Settings() {
           </Row>
           <Row title="Download new chapters automatically"><Switch checked={s.updates.autoDownload} onChange={(v) => update({ updates: { autoDownload: v } })} /></Row>
           <Row title="Notify me about new chapters" sub="Shows a notification when Folio is open in the background (browser permission needed).">
-            <Switch checked={s.updates.notify} onChange={(v) => { update({ updates: { notify: v } }); if (v && 'Notification' in window) Notification.requestPermission().catch(() => undefined); }} />
+            <Switch checked={s.updates.notify} onChange={(v) => { update({ updates: { notify: v } }); if (v) platform().requestNotifications?.().catch(() => false); }} />
           </Row>
           <Row title="Sources checked in parallel" sub="Novels of one source are always checked one after another."><Num value={s.updates.concurrency} min={1} max={4} onChange={(v) => update({ updates: { concurrency: v } })} /></Row>
         </div>
@@ -178,7 +176,7 @@ export default function Settings() {
         <div className="section-head"><h2>Backup</h2></div>
         <div className="list">
           <Row title="Create backup" sub="Library, categories, chapter lists, reading positions, bookmarks, history, sources and settings.">
-            <button className="btn sm" onClick={() => download('/api/backup')}><Download /> Back up</button>
+            <button className="btn sm" onClick={() => download('/backup')}><Download /> Back up</button>
           </Row>
           <Row title="Restore backup" sub="Merges into your current data; nothing is deleted.">
             <button className="btn sm" onClick={() => file.current?.click()} disabled={restore.isPending}>{restore.isPending ? <Spinner /> : <Upload />} Restore</button>

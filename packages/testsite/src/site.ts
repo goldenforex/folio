@@ -10,6 +10,9 @@
  * in development and in the automated tests.
  */
 import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { NOVELS, chapterCount, chapterDate, chapterParagraphs, chapterTitle, type TestNovel } from './content';
 
 export interface SiteResponse {
@@ -345,6 +348,21 @@ export function handle(method: string, rawUrl: string, body: string, origin: str
     if (!NOVELS.some((n) => n.slug === slug)) return { status: 404, type: 'application/json', body: '{"error":"unknown novel"}' };
     state.extra[slug] = (state.extra[slug] ?? 0) + count;
     return { status: 200, type: 'application/json', body: JSON.stringify({ slug, extra: state.extra[slug] }) };
+  }
+  // The bundled test-site source definitions, rewritten to the address this request came in on
+  // (lets the iOS app install them as a repository from a simulator or a phone on the LAN).
+  const repo = /^\/folio-sources\/([\w.-]+\.(?:json|ya?ml))$/.exec(p);
+  if (repo) {
+    const dir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'sources');
+    const name = repo[1];
+    if (name === 'index.json') {
+      const index = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8'));
+      index.name = 'Folio test site';
+      index.sources = index.sources.filter((s: { id: string }) => s.id.startsWith('folio.testsite.')).map((s: { baseUrl?: string }) => ({ ...s, baseUrl: s.baseUrl?.replace('http://127.0.0.1:4100', origin) }));
+      return { status: 200, type: 'application/json', body: JSON.stringify(index) };
+    }
+    if (!name.startsWith('testsite-') || !existsSync(join(dir, name))) return notFound();
+    return { status: 200, type: 'text/plain; charset=utf-8', body: readFileSync(join(dir, name), 'utf8').replaceAll('http://127.0.0.1:4100', origin) };
   }
   if (p === '/admin/state') return { status: 200, type: 'application/json', body: JSON.stringify(state) };
   const cov = /^\/(?:classic|modern|archive)\/static\/covers\/([\w-]+)\.svg$/.exec(p);

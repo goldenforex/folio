@@ -4,11 +4,11 @@
  * exact reading positions, bookmarks and history. Restoring merges into the current data:
  * nothing is deleted, read state is combined and the furthest progress wins.
  */
-import { gzipSync, gunzipSync } from 'node:zlib';
 import { normalizeTitle } from '@folio/engine';
 import { Database, json, now } from '../db/database';
 import { SettingsService } from './settings';
 import { SourceManager } from './sources';
+import { fromUtf8, gunzip, gzip, isGzip, utf8 } from '../util/bytes';
 
 export const BACKUP_FORMAT = 'folio-backup/1';
 
@@ -80,14 +80,14 @@ export class BackupService {
     };
   }
 
-  serialize(b: Backup): Buffer {
-    return gzipSync(Buffer.from(JSON.stringify(b), 'utf8'));
+  serialize(b: Backup): Uint8Array {
+    return gzip(utf8(JSON.stringify(b)));
   }
 
-  parse(data: Buffer): Backup {
+  parse(data: Uint8Array): Backup {
     let text: string;
     try {
-      text = data[0] === 0x1f && data[1] === 0x8b ? gunzipSync(data).toString('utf8') : data.toString('utf8');
+      text = isGzip(data) ? fromUtf8(gunzip(data)) : fromUtf8(data);
     } catch {
       throw Object.assign(new Error('The file is not a valid Folio backup (could not decompress).'), { status: 400 });
     }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type Settings } from './api';
+import { platform } from './platform';
 import { useToast } from './components/ui';
 
 export function useDebounced<T>(value: T, ms = 300): T {
@@ -30,66 +31,54 @@ export function useServerEvents() {
   const notifyRef = useRef(true);
   notifyRef.current = settings?.updates.notify ?? true;
   useEffect(() => {
-    let es: EventSource | null = null;
-    let retry: ReturnType<typeof setTimeout>;
     let timers: Record<string, ReturnType<typeof setTimeout>> = {};
     const soon = (key: string, fn: () => void, ms = 400) => {
       clearTimeout(timers[key]);
       timers[key] = setTimeout(fn, ms);
     };
-    const connect = () => {
-      es = new EventSource('/api/events');
-      es.onmessage = (m) => {
-        const e = JSON.parse(m.data);
-        switch (e.type) {
-          case 'download':
-            soon('dl', () => {
-              qc.invalidateQueries({ queryKey: ['downloads'] });
-              qc.invalidateQueries({ queryKey: ['novel', e.novelId] });
-            });
-            if (e.status === 'failed') toast(`Download failed: ${e.error ?? 'unknown error'}`, 'error');
-            break;
-          case 'downloads-idle':
+    const off = platform().subscribe((e: any) => {
+      switch (e.type) {
+        case 'download':
+          soon('dl', () => {
+            qc.invalidateQueries({ queryKey: ['downloads'] });
+            qc.invalidateQueries({ queryKey: ['novel', e.novelId] });
+          });
+          if (e.status === 'failed') toast(`Download failed: ${e.error ?? 'unknown error'}`, 'error');
+          break;
+        case 'downloads-idle':
+          qc.invalidateQueries({ queryKey: ['library'] });
+          qc.invalidateQueries({ queryKey: ['storage'] });
+          break;
+        case 'update-progress':
+          qc.setQueryData(['update-progress'], e);
+          if (!e.running) {
+            qc.invalidateQueries({ queryKey: ['updates'] });
+            qc.invalidateQueries({ queryKey: ['home'] });
             qc.invalidateQueries({ queryKey: ['library'] });
-            qc.invalidateQueries({ queryKey: ['storage'] });
-            break;
-          case 'update-progress':
-            qc.setQueryData(['update-progress'], e);
-            if (!e.running) {
-              qc.invalidateQueries({ queryKey: ['updates'] });
-              qc.invalidateQueries({ queryKey: ['home'] });
-              qc.invalidateQueries({ queryKey: ['library'] });
+          }
+          break;
+        case 'updates-found':
+          if (notifyRef.current) {
+            toast(`${e.count} new chapter${e.count > 1 ? 's' : ''}: ${e.title}`, 'success');
+            if ('Notification' in window && Notification.permission === 'granted' && document.hidden) {
+              new Notification('Folio: new chapters', { body: `${e.count} new in ${e.title}`, icon: '/icon.svg' });
             }
-            break;
-          case 'updates-found':
-            if (notifyRef.current) {
-              toast(`${e.count} new chapter${e.count > 1 ? 's' : ''}: ${e.title}`, 'success');
-              if ('Notification' in window && Notification.permission === 'granted' && document.hidden) {
-                new Notification('Folio: new chapters', { body: `${e.count} new in ${e.title}`, icon: '/icon.svg' });
-              }
-            }
-            break;
-          case 'library-changed':
-            soon('lib', () => {
-              qc.invalidateQueries({ queryKey: ['library'] });
-              qc.invalidateQueries({ queryKey: ['home'] });
-              if (e.novelId) qc.invalidateQueries({ queryKey: ['novel', e.novelId] });
-            });
-            break;
-          case 'source-changed':
-            soon('src', () => qc.invalidateQueries({ queryKey: ['sources'] }));
-            break;
-        }
-      };
-      es.onerror = () => {
-        es?.close();
-        retry = setTimeout(connect, 3000);
-      };
-    };
-    connect();
+          }
+          break;
+        case 'library-changed':
+          soon('lib', () => {
+            qc.invalidateQueries({ queryKey: ['library'] });
+            qc.invalidateQueries({ queryKey: ['home'] });
+            if (e.novelId) qc.invalidateQueries({ queryKey: ['novel', e.novelId] });
+          });
+          break;
+        case 'source-changed':
+          soon('src', () => qc.invalidateQueries({ queryKey: ['sources'] }));
+          break;
+      }
+    });
     return () => {
-      es?.close();
-      clearTimeout(retry);
+      off();
       Object.values(timers).forEach(clearTimeout);
       timers = {};
     };
@@ -117,14 +106,7 @@ export function bytes(n: number): string {
   return `${(n / 1073741824).toFixed(2)} GB`;
 }
 
-export function download(url: string) {
-  const a = document.createElement('a');
-  a.href = url;
-  a.rel = 'noopener';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-}
+export { saveApiFile as download } from './api';
 
 export const STATUS_LABEL: Record<string, string> = { reading: 'Reading', completed: 'Completed', paused: 'Paused', planned: 'Plan to read', dropped: 'Dropped' };
 export const NOVEL_STATUS_LABEL: Record<string, string> = { ongoing: 'Ongoing', completed: 'Completed', hiatus: 'Hiatus', cancelled: 'Cancelled', unknown: 'Unknown status' };

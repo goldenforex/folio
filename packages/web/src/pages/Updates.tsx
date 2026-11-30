@@ -2,6 +2,7 @@ import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bell, CheckCheck, Download, RefreshCw } from 'lucide-react';
 import { api, type UpdateEntry } from '../api';
+import { platform } from '../platform';
 import { Cover, Empty, ErrorBox, Spinner, TopBar, useErrorToast, useToast } from '../components/ui';
 import { timeAgo, formatDate } from '../hooks';
 
@@ -26,7 +27,7 @@ export default function Updates() {
     mutationFn: () => api.post('/updates/run', {}),
     onSuccess: () => {
       qc.setQueryData(['update-progress'], { running: true, done: 0, total: 0 });
-      if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => undefined);
+      platform().requestNotifications?.().catch(() => false);
     },
     onError,
   });

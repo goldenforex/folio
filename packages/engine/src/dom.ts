@@ -1,21 +1,20 @@
-import { JSDOM, VirtualConsole } from 'jsdom';
+import { parseHtml } from '#html';
 import { normalizeSpace } from './text';
 import { extractJsonLd, findEmbeddedJson, tryParseJson } from './structured';
-
-const silentConsole = new VirtualConsole();
 
 /**
  * A parsed HTML document plus the URL it was loaded from.
  *
- * Parsing uses jsdom (parse5 under the hood), which follows the WHATWG HTML parsing algorithm:
- * malformed markup is repaired exactly the way browsers repair it. Scripts are never executed
- * and no sub-resources are loaded, so parsing untrusted HTML is safe.
+ * Parsing follows the WHATWG HTML algorithm, so malformed markup is repaired exactly the way
+ * browsers repair it: jsdom in Node, the platform DOMParser in a browser/WebView (selected by
+ * the "#html" import condition). Scripts are never executed and no sub-resources are loaded,
+ * so parsing untrusted HTML is safe.
  */
 export class Page {
   readonly url: string;
   readonly html: string;
   readonly document: Document;
-  private readonly dom: JSDOM;
+  private readonly disposeDoc: () => void;
   private _jsonLd?: any[];
   private embeddedCache = new Map<string, unknown>();
 
@@ -28,16 +27,13 @@ export class Page {
       /* keep about:blank: relative links then stay unresolved */
     }
     this.url = base;
-    this.dom = new JSDOM(this.html, { url: base === 'about:blank' ? undefined : base, contentType: 'text/html', virtualConsole: silentConsole });
-    this.document = this.dom.window.document;
+    const parsed = parseHtml(this.html, base === 'about:blank' ? undefined : base);
+    this.document = parsed.document;
+    this.disposeDoc = parsed.dispose;
   }
 
   static parse(html: string, url: string): Page {
     return new Page(html, url);
-  }
-
-  get window(): Window {
-    return this.dom.window as unknown as Window;
   }
 
   /** Resolve a possibly relative URL against the page URL. Returns undefined for junk. */
@@ -89,11 +85,7 @@ export class Page {
   }
 
   dispose(): void {
-    try {
-      this.dom.window.close();
-    } catch {
-      /* already closed */
-    }
+    this.disposeDoc();
   }
 }
 

@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, BookOpen, CheckCircle2, Info, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { ApiError, img, type Diagnostics } from '../api';
+import { ApiError, useImage, type Diagnostics } from '../api';
 
 /* ------------------------------------------------------------------------------- toasts */
 
@@ -190,7 +190,8 @@ export function ErrorBox({ error, action, title }: { error: unknown; action?: Re
 
 export function Cover({ url, title, referer, children }: { url?: string | null; title: string; referer?: string | null; children?: ReactNode }) {
   const [failed, setFailed] = useState(false);
-  const src = failed ? undefined : img(url, referer);
+  const resolved = useImage(url, referer);
+  const src = failed ? undefined : resolved;
   return (
     <div className="cover">
       {src ? <img src={src} alt="" loading="lazy" onError={() => setFailed(true)} /> : <div className="placeholder">{title}</div>}

@@ -1,5 +1,3 @@
-import { EventEmitter } from 'node:events';
-
 export type FolioEvent =
   | { type: 'download'; chapterId: number; novelId: number; status: string; error?: string; queued: number }
   | { type: 'downloads-idle' }
@@ -9,17 +7,20 @@ export type FolioEvent =
   | { type: 'source-changed'; sourceId: string }
   | { type: 'chapter-progress'; chapterId: number; novelId: number };
 
-/** In-process event bus; the server relays it to the UI over Server-Sent Events. */
+/** In-process event bus. The server relays it over Server-Sent Events; the iOS app subscribes directly. */
 export class EventBus {
-  private emitter = new EventEmitter();
-  constructor() {
-    this.emitter.setMaxListeners(100);
-  }
+  private listeners = new Set<(e: FolioEvent) => void>();
   emit(e: FolioEvent): void {
-    this.emitter.emit('event', e);
+    for (const fn of [...this.listeners]) {
+      try {
+        fn(e);
+      } catch {
+        /* a failing listener must not break the emitter */
+      }
+    }
   }
   subscribe(fn: (e: FolioEvent) => void): () => void {
-    this.emitter.on('event', fn);
-    return () => this.emitter.off('event', fn);
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
   }
 }

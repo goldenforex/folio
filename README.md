@@ -70,11 +70,26 @@ Edge or Chrome app window. Close the minimised window to stop Folio. On macOS or
 | `npm run serve:dev` | Same, plus the test site and its sources |
 | `npm run testsite` | Only the test site |
 | `npm test` | All automated tests (engine, plugins, core, API) |
+| `npm run test:sqljs` | Core and API tests on the WebAssembly database used by the iOS app |
+| `npm run test:ios-browser` | The iOS build end to end in an iPhone-sized browser |
+| `npm run ios:build` / `npm run ios:open` | Build the iOS app bundle / open it in Xcode (Mac only) |
 | `npm run typecheck` | TypeScript checks for every package |
 
 Server settings come from environment variables: `FOLIO_PORT` (4300), `FOLIO_HOST`
 (127.0.0.1), `FOLIO_DATA_DIR` (`./data`), `FOLIO_ALLOWED_HOSTS` (extra Host names, for example
 for LAN access), `FOLIO_DEV=1` and `FOLIO_TESTSITE_PORT` (4100).
+
+## iPhone and iPad
+
+The iOS app runs the whole of Folio on the device: engine, sources, database, downloads and
+updates, with offline reading. Build it on a Mac with Xcode:
+
+```bash
+npm install && npm run ios:build && npm run ios:open
+```
+
+See [docs/IOS.md](docs/IOS.md) for signing, running on your phone, trying it with the test site
+and App Store notes.
 
 ## Technology
 
@@ -87,7 +102,8 @@ for LAN access), `FOLIO_DEV=1` and `FOLIO_TESTSITE_PORT` (4100).
 | Database | SQLite via `node:sqlite` | Local-first, transactional, no native compile |
 | Networking | undici with a pinned DNS lookup | SSRF-safe connections, proxy support |
 | Server | Fastify | Fast, small, typed |
-| UI | React 19, React Router, TanStack Query, Vite | Mobile-first PWA that runs in any browser and can later be wrapped (Tauri or Capacitor) |
+| UI | React 19, React Router, TanStack Query, Vite | Mobile-first interface shared by the browser and the iOS app |
+| iOS | Capacitor 8, sql.js (SQLite in WebAssembly), native HTTP and file storage | The full core runs on the device |
 
 ## Layout
 
@@ -98,7 +114,8 @@ folio/
     plugins/    @folio/plugins   plugin SDK: interfaces, definition schema, QuickJS sandbox
     core/       @folio/core      database, safe fetcher and every application service
     server/     @folio/server    HTTP API, Server-Sent Events, static UI hosting
-    web/        @folio/web       React frontend
+    web/        @folio/web       React frontend (browser build and iOS build)
+    mobile/     @folio/mobile    iOS platform layer and Xcode project (Capacitor)
     testsite/   @folio/testsite  authorised local website with three different layouts
   sources/      bundled source repository (index.json + definitions + template)
   docs/         ARCHITECTURE.md, PLUGIN_GUIDE.md
@@ -108,6 +125,7 @@ folio/
 ## Documentation
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): modules, their interfaces and the data flow.
+- [docs/IOS.md](docs/IOS.md): building and running the iPhone/iPad app.
 - [docs/PLUGIN_GUIDE.md](docs/PLUGIN_GUIDE.md): writing sources, the selector language,
   sandboxed scripts, repositories and testing.
 - [sources/template.yaml](sources/template.yaml): an annotated source template to copy.

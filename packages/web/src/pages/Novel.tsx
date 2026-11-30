@@ -5,11 +5,16 @@ import {
   ArrowDownWideNarrow, ArrowUpNarrowWide, BookmarkPlus, BookOpen, Check, CheckCheck, CircleDashed, Download, ExternalLink, FileDown, Heart, HeartOff,
   Loader2, MoreVertical, RefreshCw, Trash2, X, Bookmark as BookmarkIcon,
 } from 'lucide-react';
-import { api, img, type Category, type Chapter, type NovelDetail } from '../api';
+import { api, useImage, type Category, type Chapter, type NovelDetail } from '../api';
 import { Cover, ErrorBox, Sheet, Spinner, Switch, TopBar, useConfirm, useErrorToast, useToast } from '../components/ui';
 import { download, formatDate, NOVEL_STATUS_LABEL, STATUS_LABEL, timeAgo } from '../hooks';
 
 type Filter = 'all' | 'unread' | 'downloaded';
+
+function HeroBackground({ url, referer }: { url: string | null; referer: string }) {
+  const src = useImage(url, referer);
+  return src ? <div className="hero-bg" style={{ backgroundImage: `url("${src}")` }} /> : null;
+}
 
 export default function NovelPage() {
   const id = Number(useParams().id);
@@ -106,7 +111,7 @@ export default function NovelPage() {
       </TopBar>
 
       <div className="hero">
-        {novel.coverUrl && <div className="hero-bg" style={{ backgroundImage: `url("${img(novel.coverUrl, novel.url)}")` }} />}
+        <HeroBackground url={novel.coverUrl} referer={novel.url} />
         <div className="hero-content">
           <div className="hero-cover"><Cover url={novel.coverUrl} title={novel.title} referer={novel.url} /></div>
           <div style={{ minWidth: 0, paddingBottom: 4 }}>
@@ -302,7 +307,7 @@ export default function NovelPage() {
             Exports include the {novel.counts.downloaded || 'stored'} chapters saved on this device, with titles, paragraph formatting and metadata. Export only content you are authorised to reproduce.
           </p>
           {(['epub', 'txt', 'html', 'json'] as const).map((f) => (
-            <button key={f} className="menu-item" onClick={() => (download(`/api/novels/${id}/export?format=${f}`), setMenu(null))}>
+            <button key={f} className="menu-item" onClick={() => (download(`/novels/${id}/export?format=${f}`), setMenu(null))}>
               <FileDown /> {f === 'epub' ? 'EPUB e-book' : f === 'txt' ? 'Plain text (.txt)' : f === 'html' ? 'Single HTML page' : 'Metadata (.json)'}
             </button>
           ))}

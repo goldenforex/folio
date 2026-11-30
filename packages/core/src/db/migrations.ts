@@ -183,4 +183,19 @@ export const MIGRATIONS: string[] = [
     added_at TEXT NOT NULL
   );
   `,
+  /* 2: binary data moves to a key/value blob store (files on iOS, this table elsewhere) */ `
+  CREATE TABLE blobs (
+    ns TEXT NOT NULL,
+    key TEXT NOT NULL,
+    data BLOB NOT NULL,
+    size INTEGER NOT NULL,
+    PRIMARY KEY (ns, key)
+  );
+  INSERT INTO blobs (ns, key, data, size) SELECT 'content', CAST(chapter_id AS TEXT), html, length(html) FROM chapter_content WHERE length(html) > 0;
+  UPDATE chapter_content SET html = x'';
+  INSERT INTO blobs (ns, key, data, size) SELECT 'http', key, body, length(body) FROM http_cache WHERE length(body) > 0;
+  UPDATE http_cache SET body = x'';
+  INSERT INTO blobs (ns, key, data, size) SELECT 'image', url, body, length(body) FROM images WHERE length(body) > 0;
+  UPDATE images SET body = x'';
+  `,
 ];

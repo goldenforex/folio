@@ -7,8 +7,6 @@
  *  - every call runs with a timeout and its errors are caught, classified and logged
  *  - plugins only reach the network through a context bound to their own hosts
  */
-import { readFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
 import {
   engine,
   isExtractionError,
@@ -39,6 +37,14 @@ import { Database, json, now } from '../db/database';
 import { EventBus } from '../events';
 import { Fetcher, FetchError } from '../net/fetcher';
 import { AutoSource, AUTO_SOURCE_ID } from './auto-source';
+
+/** Read-only access to the repository that ships with the app (files on disk, or bundled assets). */
+export interface BundledRepository {
+  /** Contents of index.json, or null when there is none. */
+  index(): string | null;
+  /** Contents of a definition file named in the index. */
+  file(name: string): string;
+}
 
 export class SourceCallError extends Error {
   constructor(
@@ -110,7 +116,7 @@ export class SourceManager {
     private readonly db: Database,
     private readonly fetcher: Fetcher,
     private readonly events: EventBus,
-    private readonly bundledDir: string | null
+    private readonly bundled: BundledRepository | null
   ) {
     this.registerBuiltin(new AutoSource());
   }
@@ -501,7 +507,7 @@ export class SourceManager {
 
   repositories(): Array<{ url: string; name: string | null }> {
     const list: Array<{ url: string; name: string | null }> = [];
-    if (this.bundledDir && existsSync(join(this.bundledDir, 'index.json'))) list.push({ url: 'bundled', name: 'Folio bundled sources' });
+    if (this.bundled?.index()) list.push({ url: 'bundled', name: 'Folio bundled sources' });
     return list.concat(this.db.all<any>('SELECT url, name FROM repositories ORDER BY added_at').map((r) => ({ url: r.url, name: r.name })));
   }
 
@@ -518,8 +524,9 @@ export class SourceManager {
   private async loadIndex(repo: string): Promise<{ name: string; sources: RepositoryEntry[] }> {
     let text: string;
     if (repo === 'bundled') {
-      if (!this.bundledDir) throw new SourceCallError('-', 'repository', 'NOT_FOUND', 'No bundled sources directory.');
-      text = readFileSync(join(this.bundledDir, 'index.json'), 'utf8');
+      const index = this.bundled?.index();
+      if (!index) throw new SourceCallError('-', 'repository', 'NOT_FOUND', 'No bundled sources.');
+      text = index;
     } else {
       text = (await this.fetcher.fetchText(repo, { fresh: true })).text;
     }
@@ -558,9 +565,8 @@ export class SourceManager {
     if (!entry) throw new SourceCallError(id, 'install', 'NOT_FOUND', `Source ${id} is not in that repository.`);
     let text: string;
     if (repo === 'bundled') {
-      const file = join(this.bundledDir!, entry.file);
-      if (!file.startsWith(this.bundledDir!)) throw new SourceCallError(id, 'install', 'INVALID_INDEX', 'Invalid file path in index.');
-      text = readFileSync(file, 'utf8');
+      if (/(^|[\\/])\.\.([\\/]|$)|^[\\/]/.test(entry.file)) throw new SourceCallError(id, 'install', 'INVALID_INDEX', 'Invalid file path in index.');
+      text = this.bundled!.file(entry.file);
     } else {
       text = (await this.fetcher.fetchText(new URL(entry.file, repo).toString(), { fresh: true })).text;
     }

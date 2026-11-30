@@ -1,6 +1,6 @@
 {
   "name": "folio",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Folio: a local-first light novel reader with a universal text extraction engine and plugin sources.",
   "type": "module",
@@ -16,7 +16,11 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/web/tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "serve:dev": "FOLIO_DEV=1 node --disable-warning=ExperimentalWarning --import tsx packages/server/src/main.ts"
+    "serve:dev": "FOLIO_DEV=1 node --disable-warning=ExperimentalWarning --import tsx packages/server/src/main.ts",
+    "ios:build": "npm run build:mobile -w @folio/web && npm run sync -w @folio/mobile",
+    "ios:open": "npm run open -w @folio/mobile",
+    "test:ios-browser": "npm run build:mobile -w @folio/web && node packages/mobile/scripts/browser-test.cjs",
+    "test:sqljs": "FOLIO_TEST_DRIVER=sqljs vitest run packages/core packages/server"
   },
   "engines": {
     "node": ">=22.13"

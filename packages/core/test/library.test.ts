@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { unzipSync, strFromU8 } from 'fflate';
-import { Database, createFolio } from '../src/index';
+import { deflateRawSync } from 'node:zlib';
+import { openNodeDatabase, NodeSqliteDriver, Database, DbBlobStore, ContentService } from '../src/node';
 import { MIGRATIONS } from '../src/db/migrations';
-import { setup, SOURCES_DIR, type Env } from './helpers';
+import { makeFolio, setup, type Env } from './helpers';
 
 let env: Env;
 let lanternId: number;
@@ -17,9 +18,26 @@ afterAll(() => env.close());
 
 describe('database', () => {
   it('applies all migrations and enforces relationships', () => {
-    const db = new Database(':memory:');
+    const db = openNodeDatabase(':memory:');
     expect(db.version).toBe(MIGRATIONS.length);
     expect(() => db.run("INSERT INTO chapters (novel_id, url, title, position, discovered_at) VALUES (999, 'u', 't', 0, 'x')")).toThrow(/FOREIGN KEY/);
+    db.close();
+  });
+
+  it('upgrades a version 1 database, moving stored chapter text into the blob store', async () => {
+    const driver = new NodeSqliteDriver(':memory:');
+    driver.exec(MIGRATIONS[0]);
+    driver.exec('PRAGMA user_version = 1');
+    const html = deflateRawSync(Buffer.from('<p>Old chapter</p>'));
+    driver.exec("INSERT INTO novels (source_id, url, title, title_key, created_at) VALUES ('s', 'u', 'T', 't', 'x')");
+    driver.exec("INSERT INTO chapters (novel_id, url, title, position, discovered_at) VALUES (1, 'c', 'C', 0, 'x')");
+    driver.prepare("INSERT INTO chapter_content (chapter_id, kind, html, content_hash, byte_size, fetched_at, accessed_at) VALUES (1, 'download', ?, 'h', 1, 'x', 'x')").run(html);
+    const db = new Database(driver);
+    expect(db.version).toBe(MIGRATIONS.length);
+    const blobs = new DbBlobStore(db);
+    expect((await blobs.keys('content'))).toEqual(['1']);
+    const content = new ContentService(db, null as any, null as any, null as any, blobs);
+    expect((await content.stored(1))?.html).toBe('<p>Old chapter</p>');
     db.close();
   });
 
@@ -147,8 +165,8 @@ describe('downloads and offline reading', () => {
     await expect(env.folio.content.read(chapters[10].id)).rejects.toMatchObject({ code: 'NOT_INSTALLED' });
     await env.folio.sources.install(def, 'bundled');
 
-    expect(env.folio.content.storage().downloads.chapters).toBe(4);
-    expect(env.folio.content.delete([ids[3]], 'download')).toBe(1);
+    expect((await env.folio.content.storage()).downloads.chapters).toBe(4);
+    expect(await env.folio.content.delete([ids[3]], 'download')).toBe(1);
     expect(env.folio.novels.require(winterId).counts.downloaded).toBe(3);
   });
 
@@ -207,7 +225,7 @@ describe('export', () => {
   it('builds a valid EPUB with chapters, navigation and metadata', async () => {
     const r = await env.folio.exporter.export(winterId, 'epub');
     expect(r.included).toBeGreaterThanOrEqual(3);
-    const buf = r.body;
+    const buf = Buffer.from(r.body);
     expect(buf.subarray(30, 38).toString()).toBe('mimetype');
     expect(buf.subarray(38, 58).toString()).toBe('application/epub+zip'); // stored first, uncompressed
     const files = unzipSync(new Uint8Array(buf));
@@ -223,12 +241,12 @@ describe('export', () => {
   });
 
   it('exports TXT, HTML and metadata JSON', async () => {
-    const txt = (await env.folio.exporter.export(winterId, 'txt')).body.toString();
+    const txt = Buffer.from((await env.folio.exporter.export(winterId, 'txt')).body).toString();
     expect(txt.startsWith('Winter Lessons\nby Aru Sato')).toBe(true);
     expect(txt).not.toMatch(/<p>/);
-    const html = (await env.folio.exporter.export(winterId, 'html')).body.toString();
+    const html = Buffer.from((await env.folio.exporter.export(winterId, 'html')).body).toString();
     expect(html).toContain('<nav><h2>Contents</h2>');
-    const meta = JSON.parse((await env.folio.exporter.export(winterId, 'json')).body.toString());
+    const meta = JSON.parse(Buffer.from((await env.folio.exporter.export(winterId, 'json')).body).toString());
     expect(meta.novel.title).toBe('Winter Lessons');
     await expect(env.folio.exporter.export(lanternId, 'epub', { chapterIds: [env.folio.novels.chapters(lanternId)[30].id] })).rejects.toThrow(/stored locally/);
   });
@@ -240,7 +258,7 @@ describe('backup and restore', () => {
     env.folio.reading.addBookmark(c1.id, 2, 'excerpt');
     env.folio.reading.saveProgress(c1.id, { progress: 0.6, paragraph: 9, offset: 0.1 });
     const data = env.folio.backup.serialize(env.folio.backup.create());
-    const other = createFolio({ dbPath: ':memory:', sourcesDir: SOURCES_DIR, background: false });
+    const other = makeFolio({ background: false });
     try {
       const result = await other.backup.restore(other.backup.parse(data));
       expect(result.errors).toEqual([]);

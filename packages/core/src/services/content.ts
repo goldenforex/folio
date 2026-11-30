@@ -6,9 +6,9 @@
  * configured limit is exceeded. Stored content is served without any network access, which is
  * what makes offline reading work.
  */
-import { createHash } from 'node:crypto';
-import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { Database, now } from '../db/database';
+import type { BlobStore } from '../storage/blobs';
+import { deflateRaw, inflateRaw, fromUtf8, sha1Hex, utf8 } from '../util/bytes';
 import { NovelService, type ChapterDTO } from './novels';
 import { SourceManager, type CallOptions } from './sources';
 import { SettingsService } from './settings';
@@ -41,14 +41,21 @@ export class ContentService {
     private readonly db: Database,
     private readonly novels: NovelService,
     private readonly sources: SourceManager,
-    private readonly settings: SettingsService
+    private readonly settings: SettingsService,
+    private readonly blobs: BlobStore
   ) {}
 
-  stored(chapterId: number): StoredContent | undefined {
+  async stored(chapterId: number): Promise<StoredContent | undefined> {
     const r = this.db.get<any>('SELECT * FROM chapter_content WHERE chapter_id = ?', chapterId);
     if (!r) return undefined;
+    const data = await this.blobs.get('content', String(chapterId));
+    if (!data) {
+      // the text went missing (storage cleared outside Folio): forget the row so it is refetched
+      this.db.run('DELETE FROM chapter_content WHERE chapter_id = ?', chapterId);
+      return undefined;
+    }
     return {
-      html: inflateRawSync(r.html).toString('utf8'),
+      html: fromUtf8(inflateRaw(data)),
       title: r.title,
       wordCount: r.word_count,
       paragraphs: r.paragraphs,
@@ -71,21 +78,21 @@ export class ContentService {
     const novel = this.novels.require(ch.novelId);
     const r = await this.sources.chapter(novel.sourceId, ch.url, ch.title, opts);
     const c = r.data;
-    const html = Buffer.from(c.html, 'utf8');
-    const hash = createHash('sha1').update(html).digest('hex');
+    const html = utf8(c.html);
+    const hash = sha1Hex(html);
     const ts = now();
-    const compressed = deflateRawSync(html, { level: 6 });
+    const compressed = deflateRaw(html);
+    await this.blobs.put('content', String(chapterId), compressed);
     this.db.run(
       `INSERT INTO chapter_content (chapter_id, kind, html, title, word_count, paragraphs, pages, next_url, prev_url, content_hash, byte_size, fetched_at, accessed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(chapter_id) DO UPDATE SET kind = CASE WHEN chapter_content.kind = 'download' THEN 'download' ELSE excluded.kind END,
-         html = excluded.html, title = excluded.title, word_count = excluded.word_count, paragraphs = excluded.paragraphs, pages = excluded.pages,
+       VALUES (?, ?, x'', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(chapter_id) DO UPDATE SET kind = CASE WHEN chapter_content.kind = 'download' THEN 'download' ELSE excluded.kind END, title = excluded.title, word_count = excluded.word_count, paragraphs = excluded.paragraphs, pages = excluded.pages,
          next_url = excluded.next_url, prev_url = excluded.prev_url, content_hash = excluded.content_hash, byte_size = excluded.byte_size,
          fetched_at = excluded.fetched_at, accessed_at = excluded.accessed_at`,
-      chapterId, kind, compressed, c.title ?? null, c.wordCount, c.paragraphs, c.pages, c.nextUrl ?? null, c.prevUrl ?? null, hash, compressed.length, ts, ts
+      chapterId, kind, c.title ?? null, c.wordCount, c.paragraphs, c.pages, c.nextUrl ?? null, c.prevUrl ?? null, hash, compressed.length, ts, ts
     );
-    if (kind === 'cache') this.evict();
-    return this.stored(chapterId)!;
+    if (kind === 'cache') await this.evict();
+    return (await this.stored(chapterId))!;
   }
 
   /** Promote cached content to a download without refetching. Returns false when nothing is stored. */
@@ -93,12 +100,29 @@ export class ContentService {
     return this.db.run("UPDATE chapter_content SET kind = 'download' WHERE chapter_id = ?", chapterId).changes > 0;
   }
 
-  private evict(): void {
+  private async evict(): Promise<void> {
     const max = this.settings.get().cache.maxCachedChapters;
-    this.db.run(
-      "DELETE FROM chapter_content WHERE kind = 'cache' AND chapter_id NOT IN (SELECT chapter_id FROM chapter_content WHERE kind = 'cache' ORDER BY accessed_at DESC LIMIT ?)",
+    const old = this.db.all<{ chapter_id: number }>(
+      "SELECT chapter_id FROM chapter_content WHERE kind = 'cache' AND chapter_id NOT IN (SELECT chapter_id FROM chapter_content WHERE kind = 'cache' ORDER BY accessed_at DESC LIMIT ?)",
       max
     );
+    for (const r of old) {
+      this.db.run('DELETE FROM chapter_content WHERE chapter_id = ?', r.chapter_id);
+      await this.blobs.delete('content', String(r.chapter_id));
+    }
+  }
+
+  /** Remove stored text whose chapter row no longer exists (e.g. after a novel was deleted). */
+  async pruneOrphans(): Promise<number> {
+    const live = new Set(this.db.all<{ chapter_id: number }>('SELECT chapter_id FROM chapter_content').map((r) => String(r.chapter_id)));
+    let n = 0;
+    for (const k of await this.blobs.keys('content')) {
+      if (!live.has(k)) {
+        await this.blobs.delete('content', k);
+        n++;
+      }
+    }
+    return n;
   }
 
   /** Everything the reader needs to display one chapter. Uses stored content when available. */
@@ -106,7 +130,7 @@ export class ContentService {
     const ch = this.novels.chapter(chapterId);
     if (!ch) throw Object.assign(new Error(`Chapter ${chapterId} not found`), { status: 404 });
     const novel = this.novels.require(ch.novelId);
-    let content = opts.refresh ? undefined : this.stored(chapterId);
+    let content = opts.refresh ? undefined : await this.stored(chapterId);
     let offline = true;
     if (!content) {
       content = await this.fetchAndStore(chapterId, 'cache', opts);
@@ -132,35 +156,38 @@ export class ContentService {
     };
   }
 
-  delete(chapterIds: number[], kind?: 'download' | 'cache'): number {
-    let n = 0;
+  async delete(chapterIds: number[], kind?: 'download' | 'cache'): Promise<number> {
+    const removed: number[] = [];
     this.db.transaction(() => {
       for (const id of chapterIds) {
-        n += kind ? this.db.run('DELETE FROM chapter_content WHERE chapter_id = ? AND kind = ?', id, kind).changes : this.db.run('DELETE FROM chapter_content WHERE chapter_id = ?', id).changes;
+        const changes = kind ? this.db.run('DELETE FROM chapter_content WHERE chapter_id = ? AND kind = ?', id, kind).changes : this.db.run('DELETE FROM chapter_content WHERE chapter_id = ?', id).changes;
+        if (changes) removed.push(id);
         this.db.run("DELETE FROM downloads WHERE chapter_id = ? AND status IN ('done', 'failed', 'cancelled')", id);
       }
     });
-    return n;
+    for (const id of removed) await this.blobs.delete('content', String(id));
+    return removed.length;
   }
 
-  deleteForNovel(novelId: number, kind?: 'download' | 'cache'): number {
+  deleteForNovel(novelId: number, kind?: 'download' | 'cache'): Promise<number> {
     const ids = this.db.all<{ id: number }>('SELECT id FROM chapters WHERE novel_id = ?', novelId).map((r) => r.id);
     return this.delete(ids, kind);
   }
 
-  clearCache(): number {
-    return this.db.run("DELETE FROM chapter_content WHERE kind = 'cache'").changes;
+  async clearCache(): Promise<number> {
+    const ids = this.db.all<{ chapter_id: number }>("SELECT chapter_id FROM chapter_content WHERE kind = 'cache'").map((r) => r.chapter_id);
+    return this.delete(ids, 'cache');
   }
 
-  storage(): { downloads: { chapters: number; bytes: number }; cache: { chapters: number; bytes: number }; httpCacheBytes: number; imageBytes: number; byNovel: Array<{ novelId: number; title: string; chapters: number; bytes: number }> } {
+  async storage(): Promise<{ downloads: { chapters: number; bytes: number }; cache: { chapters: number; bytes: number }; httpCacheBytes: number; imageBytes: number; byNovel: Array<{ novelId: number; title: string; chapters: number; bytes: number }> }> {
     const agg = (kind: string) => this.db.get<{ c: number; b: number | null }>('SELECT COUNT(*) AS c, SUM(byte_size) AS b FROM chapter_content WHERE kind = ?', kind)!;
     const d = agg('download');
     const c = agg('cache');
     return {
       downloads: { chapters: d.c, bytes: d.b ?? 0 },
       cache: { chapters: c.c, bytes: c.b ?? 0 },
-      httpCacheBytes: this.db.get<{ b: number | null }>('SELECT SUM(length(body)) AS b FROM http_cache')!.b ?? 0,
-      imageBytes: this.db.get<{ b: number | null }>('SELECT SUM(length(body)) AS b FROM images')!.b ?? 0,
+      httpCacheBytes: await this.blobs.size('http'),
+      imageBytes: await this.blobs.size('image'),
       byNovel: this.db.all<any>(
         `SELECT n.id AS novelId, n.title, COUNT(*) AS chapters, SUM(cc.byte_size) AS bytes FROM chapter_content cc
          JOIN chapters c ON c.id = cc.chapter_id JOIN novels n ON n.id = c.novel_id WHERE cc.kind = 'download' GROUP BY n.id ORDER BY bytes DESC`

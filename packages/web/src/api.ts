@@ -1,4 +1,6 @@
-/** Typed client for the Folio HTTP API. */
+/** Typed client for the Folio API (HTTP server on web, in-process core on iOS). */
+import { useEffect, useState } from 'react';
+import { platform } from './platform';
 
 export interface DiagnosticStep {
   strategy: string;
@@ -22,28 +24,15 @@ export class ApiError extends Error {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const init: RequestInit = { method, headers: {} };
-  if (body instanceof Blob || body instanceof ArrayBuffer) {
-    (init.headers as Record<string, string>)['Content-Type'] = 'application/octet-stream';
-    init.body = body as BodyInit;
-  } else if (body !== undefined) {
-    (init.headers as Record<string, string>)['Content-Type'] = 'application/json';
-    init.body = JSON.stringify(body);
-  }
-  let res: Response;
+  let res;
   try {
-    res = await fetch(`/api${path}`, init);
-  } catch {
-    throw new ApiError(0, 'OFFLINE', 'Cannot reach the Folio server. Is it running?');
+    res = await platform().request(method, path, body);
+  } catch (e) {
+    if (platform().kind === 'web') throw new ApiError(0, 'OFFLINE', 'Cannot reach the Folio server. Is it running?');
+    throw new ApiError(0, 'INTERNAL', (e as Error)?.message ?? String(e));
   }
-  const text = await res.text();
-  let data: any = undefined;
-  try {
-    data = text ? JSON.parse(text) : undefined;
-  } catch {
-    data = text;
-  }
-  if (!res.ok) {
+  const data = res.json;
+  if (res.status < 200 || res.status >= 300) {
     const e = data?.error ?? {};
     throw new ApiError(res.status, e.code ?? 'HTTP_' + res.status, e.message ?? `Request failed (${res.status})`, e.diagnostics, e.sourceId);
   }
@@ -56,6 +45,7 @@ export const api = {
   patch: <T>(p: string, b?: unknown) => request<T>('PATCH', p, b ?? {}),
   put: <T>(p: string, b?: unknown) => request<T>('PUT', p, b ?? {}),
   del: <T>(p: string, b?: unknown) => request<T>('DELETE', p, b),
+  upload: <T>(p: string, data: Uint8Array) => request<T>('POST', p, data),
 };
 
 export const qs = (o: Record<string, unknown>) => {
@@ -65,11 +55,28 @@ export const qs = (o: Record<string, unknown>) => {
   return s ? `?${s}` : '';
 };
 
-/** Route remote images through the local cache/proxy. */
-export function img(url?: string | null, referer?: string | null): string | undefined {
-  if (!url) return undefined;
-  if (url.startsWith('data:')) return url;
-  return `/api/image${qs({ url, referer: referer ?? undefined })}`;
+/** Route remote images through the local cache (server proxy on web, on-device store on iOS). */
+export function useImage(url?: string | null, referer?: string | null): string | undefined {
+  const immediate = !url ? undefined : url.startsWith('data:') ? url : platform().imageSrc(url, referer);
+  const [resolved, setResolved] = useState<string | undefined>(typeof immediate === 'string' ? immediate : undefined);
+  useEffect(() => {
+    if (typeof immediate === 'string' || !immediate) {
+      setResolved(immediate);
+      return;
+    }
+    let alive = true;
+    setResolved(undefined);
+    immediate.then((u) => alive && setResolved(u)).catch(() => alive && setResolved(undefined));
+    return () => {
+      alive = false;
+    };
+  }, [url, referer]); // eslint-disable-line react-hooks/exhaustive-deps
+  return typeof immediate === 'string' ? immediate : resolved;
+}
+
+/** Offer an API-generated file (export, backup): browser download on web, share sheet on iOS. */
+export function saveApiFile(path: string): Promise<void> {
+  return platform().saveFile(path);
 }
 
 /* --------------------------------------------------------------------------------- types */

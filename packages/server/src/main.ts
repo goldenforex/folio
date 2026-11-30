@@ -12,7 +12,7 @@
  */
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createFolio } from '@folio/core';
+import { createFolio } from '@folio/core/node';
 import { buildServer } from './app';
 import { alreadyRunning, openApp } from './open';
 

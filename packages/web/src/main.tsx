@@ -4,6 +4,7 @@ import { BrowserRouter, NavLink, Route, Routes, useLocation } from 'react-router
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { Bell, Compass, Home as HomeIcon, Library as LibraryIcon, Puzzle, Settings as SettingsIcon } from 'lucide-react';
 import { api, ApiError } from './api';
+import { platform } from './platform';
 import { ConfirmProvider, Spinner, ToastProvider } from './components/ui';
 import { useServerEvents, useSettings } from './hooks';
 import Home from './pages/Home';
@@ -68,7 +69,15 @@ function Shell() {
     const t = settings?.app.theme ?? 'system';
     if (t === 'system') document.documentElement.removeAttribute('data-theme');
     else document.documentElement.setAttribute('data-theme', t);
-  }, [settings?.app.theme]);
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => {
+      if (reading) return; // the reader sets the status bar for its own theme
+      platform().setStatusBarDark?.(t === 'dark' || (t === 'system' && mq.matches));
+    };
+    apply();
+    mq.addEventListener('change', apply);
+    return () => mq.removeEventListener('change', apply);
+  }, [settings?.app.theme, reading]);
   useEffect(() => {
     if (!reading) window.scrollTo(0, 0);
   }, [loc.pathname, reading]);
@@ -106,16 +115,31 @@ function Shell() {
   );
 }
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <ToastProvider>
-        <ConfirmProvider>
-          <BrowserRouter>
-            <Shell />
-          </BrowserRouter>
-        </ConfirmProvider>
-      </ToastProvider>
-    </QueryClientProvider>
-  </StrictMode>
-);
+async function boot() {
+  const root = createRoot(document.getElementById('root')!);
+  if (import.meta.env.VITE_FOLIO_PLATFORM === 'ios') {
+    root.render(<div className="center" style={{ minHeight: '100vh' }}><div className="spinner" /></div>);
+    try {
+      const { installIosPlatform } = await import('./ios');
+      await installIosPlatform();
+    } catch (e) {
+      root.render(<div className="empty"><h3>Folio could not start</h3><p>{String((e as Error)?.message ?? e)}</p></div>);
+      return;
+    }
+  }
+  root.render(
+    <StrictMode>
+      <QueryClientProvider client={queryClient}>
+        <ToastProvider>
+          <ConfirmProvider>
+            <BrowserRouter>
+              <Shell />
+            </BrowserRouter>
+          </ConfirmProvider>
+        </ToastProvider>
+      </QueryClientProvider>
+    </StrictMode>
+  );
+}
+
+void boot();

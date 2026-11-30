@@ -72,6 +72,12 @@ export class UpdateService {
     if (Date.now() - last >= s.intervalHours * 3600_000) await this.run({ manual: false }).catch(() => undefined);
   }
 
+  /** Run a scheduled check if one is due (used when the iOS app returns to the foreground). */
+  async runIfDue(): Promise<UpdateRunResult | null> {
+    await this.tick();
+    return null;
+  }
+
   nextRunAt(): string | null {
     const s = this.settings.get().updates;
     if (!s.intervalHours) return null;

@@ -4,15 +4,17 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft, Bookmark, BookmarkCheck, ChevronLeft, ChevronRight, EyeOff, ExternalLink, List, Maximize, Minimize, RefreshCw, Type, X, Trash2,
 } from 'lucide-react';
-import { api, img, type NovelDetail, type ReaderData, type ReaderSettings } from '../api';
+import { api, type NovelDetail, type ReaderData, type ReaderSettings } from '../api';
+import { platform } from '../platform';
 import { ErrorBox, Sheet, Spinner, Switch, useErrorToast, useToast } from '../components/ui';
 import { FONT_STACKS, useSettings } from '../hooks';
 
 const TOP_OFFSET = 72;
 
-function prepareHtml(html: string, referer: string): string {
-  // Content is already sanitised by the extraction engine; only route images through the local proxy.
-  return html.replace(/<img src="([^"]+)"/g, (_m, src: string) => `<img src="${img(src.replace(/&amp;/g, '&'), referer)}"`);
+function prepareHtml(html: string): string {
+  // Content is already sanitised by the extraction engine. Images are routed through the local
+  // cache after rendering (see the effect below), so remote hosts are never contacted directly.
+  return html.replace(/<img src="([^"]+)"/g, '<img data-folio-src="$1"');
 }
 
 /** Top-level blocks of the chapter body: the units used for positions and bookmarks. */
@@ -53,7 +55,8 @@ export default function Reader() {
     lastSent.current = p;
     const url = `/api/chapters/${chapterId}/progress`;
     const body = JSON.stringify(p);
-    if (beacon && navigator.sendBeacon) navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }));
+    if (platform().kind !== 'web') void api.post(`/chapters/${chapterId}/progress`, p).catch(() => undefined);
+    else if (beacon && navigator.sendBeacon) navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }));
     else fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }).catch(() => undefined);
   }, [chapterId]);
 
@@ -203,7 +206,20 @@ export default function Reader() {
   const currentParagraph = pending.current?.paragraph ?? lastSent.current?.paragraph ?? 0;
   const bookmarkHere = data?.bookmarks.find((b) => b.paragraph === currentParagraph);
 
-  const html = useMemo(() => (data ? prepareHtml(data.content.html, data.chapter.url) : ''), [data]);
+  const html = useMemo(() => (data ? prepareHtml(data.content.html) : ''), [data]);
+  useEffect(() => {
+    if (!data) return;
+    let alive = true;
+    articleRef.current?.querySelectorAll<HTMLImageElement>('img[data-folio-src]').forEach((im) => {
+      const remote = im.getAttribute('data-folio-src')!.replace(/&amp;/g, '&');
+      const src = platform().imageSrc(remote, data.chapter.url);
+      if (typeof src === 'string') im.src = src;
+      else src.then((u) => alive && (im.src = u)).catch(() => im.setAttribute('alt', im.alt || '[image unavailable]'));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [data, html]);
   useEffect(() => {
     const blocks = blocksOf(articleRef.current);
     blocks.forEach((b) => b.classList.remove('bookmarked'));
@@ -222,6 +238,9 @@ export default function Reader() {
       } as React.CSSProperties)
     : undefined;
   const showChrome = chrome && !distraction;
+  useEffect(() => {
+    platform().setStatusBarDark?.(!rs || rs.theme === 'dark' || rs.theme === 'black');
+  }, [rs?.theme]); // eslint-disable-line react-hooks/exhaustive-deps
   const onArticleClick = (e: React.MouseEvent) => {
     if ((e.target as HTMLElement).closest('a, button')) return;
     if (rs?.tapToToggle === false) return;

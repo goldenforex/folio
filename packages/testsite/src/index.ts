@@ -23,7 +23,15 @@ export function startTestSite(port = 4100, host = '127.0.0.1'): Promise<RunningT
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
       const addr = server.address() as AddressInfo;
-      const origin = `http://${host}:${addr.port}`;
+      // links use the address the client used, so phones on the LAN get working URLs
+      const origin = req.headers.host && /^[\w.\-\[\]:]+$/.test(req.headers.host) ? `http://${req.headers.host}` : `http://${host}:${addr.port}`;
+      // CORS lets the iOS build be tested in a desktop browser (on iOS, native HTTP has no CORS)
+      const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Expose-Headers': '*' };
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, { ...cors, 'Access-Control-Max-Age': '600' });
+        res.end();
+        return;
+      }
       let r;
       try {
         r = handle(req.method ?? 'GET', req.url ?? '/', Buffer.concat(chunks).toString('utf8'), origin, state);
@@ -31,9 +39,9 @@ export function startTestSite(port = 4100, host = '127.0.0.1'): Promise<RunningT
         r = { status: 500, type: 'text/plain', body: String((e as Error).stack) };
       }
       const etag = etagOf(r.body);
-      const headers: Record<string, string> = { 'Content-Type': r.type, ETag: etag, 'Last-Modified': new Date(Date.UTC(2024, 0, 1)).toUTCString(), ...(r.headers ?? {}) };
+      const headers: Record<string, string> = { ...cors, 'Content-Type': r.type, ETag: etag, 'Last-Modified': new Date(Date.UTC(2024, 0, 1)).toUTCString(), ...(r.headers ?? {}) };
       if (r.status === 200 && req.headers['if-none-match'] === etag) {
-        res.writeHead(304, { ETag: etag });
+        res.writeHead(304, { ...cors, ETag: etag });
         res.end();
         return;
       }
