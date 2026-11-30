@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   // Change appId to a reverse-DNS name you own before publishing (e.g. com.yourname.folio).
-  appId: 'app.folio.reader',
+  appId: 'com.goldenforex.folio',
   appName: 'Folio',
   webDir: '../web/dist-ios',
   ios: {
