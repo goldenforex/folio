@@ -49,6 +49,20 @@ Open http://127.0.0.1:4300/. `serve:dev` also starts the **local test site** on
 http://127.0.0.1:4100/, allows that address in the network settings and installs its three
 bundled sources, so you can try everything straight away.
 
+### Desktop shortcut
+
+On Windows, run this once from the `folio` folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File desktop\create-shortcut.ps1
+```
+
+It installs dependencies and builds the interface if needed, then puts a **Folio** shortcut on
+your desktop and in the Start menu. The shortcut starts Node.js directly (a signed program, so
+Smart App Control allows it), runs the server in a minimised window and opens Folio in an
+Edge or Chrome app window. Close the minimised window to stop Folio. On macOS or Linux, run
+`bash desktop/create-shortcut.sh`.
+
 | Command | What it does |
 | --- | --- |
 | `npm run dev` | API server (with the test site) plus the Vite dev server with hot reload on :5173 |
