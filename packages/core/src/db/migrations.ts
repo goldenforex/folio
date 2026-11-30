@@ -1,0 +1,186 @@
+/**
+ * Ordered schema migrations. Never edit a released migration: append a new one.
+ * MIGRATIONS[i] upgrades the database from user_version i to i + 1.
+ */
+export const MIGRATIONS: string[] = [
+  /* 1: initial schema */ `
+  CREATE TABLE sources (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('declarative', 'builtin')),
+    version TEXT NOT NULL,
+    lang TEXT NOT NULL DEFAULT 'en',
+    base_url TEXT,
+    definition TEXT,
+    format TEXT,
+    origin TEXT NOT NULL DEFAULT 'custom',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    settings TEXT NOT NULL DEFAULT '{}',
+    update_enabled INTEGER NOT NULL DEFAULT 1,
+    update_interval_hours REAL,
+    installed_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_ok_at TEXT,
+    last_error TEXT,
+    last_error_at TEXT
+  );
+
+  CREATE TABLE novels (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id TEXT NOT NULL,
+    url TEXT NOT NULL,
+    title TEXT NOT NULL,
+    title_key TEXT NOT NULL,
+    author TEXT,
+    cover_url TEXT,
+    description TEXT,
+    alt_titles TEXT NOT NULL DEFAULT '[]',
+    genres TEXT NOT NULL DEFAULT '[]',
+    tags TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'unknown',
+    in_library INTEGER NOT NULL DEFAULT 0,
+    reading_status TEXT NOT NULL DEFAULT 'planned' CHECK (reading_status IN ('reading', 'completed', 'paused', 'planned', 'dropped')),
+    update_enabled INTEGER NOT NULL DEFAULT 1,
+    added_at TEXT,
+    details_fetched_at TEXT,
+    chapters_fetched_at TEXT,
+    last_update_at TEXT,
+    last_read_at TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (source_id, url)
+  );
+  CREATE INDEX novels_in_library ON novels (in_library);
+  CREATE INDEX novels_title_key ON novels (title_key);
+
+  CREATE TABLE categories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    sort INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE novel_categories (
+    novel_id INTEGER NOT NULL REFERENCES novels (id) ON DELETE CASCADE,
+    category_id INTEGER NOT NULL REFERENCES categories (id) ON DELETE CASCADE,
+    PRIMARY KEY (novel_id, category_id)
+  );
+
+  CREATE TABLE chapters (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    novel_id INTEGER NOT NULL REFERENCES novels (id) ON DELETE CASCADE,
+    url TEXT NOT NULL,
+    title TEXT NOT NULL,
+    number REAL,
+    volume REAL,
+    position INTEGER NOT NULL,
+    published_at TEXT,
+    discovered_at TEXT NOT NULL,
+    removed INTEGER NOT NULL DEFAULT 0,
+    read INTEGER NOT NULL DEFAULT 0,
+    read_at TEXT,
+    progress REAL NOT NULL DEFAULT 0,
+    anchor TEXT,
+    UNIQUE (novel_id, url)
+  );
+  CREATE INDEX chapters_by_novel ON chapters (novel_id, position);
+
+  CREATE TABLE chapter_content (
+    chapter_id INTEGER PRIMARY KEY REFERENCES chapters (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('download', 'cache')),
+    html BLOB NOT NULL,
+    title TEXT,
+    word_count INTEGER NOT NULL DEFAULT 0,
+    paragraphs INTEGER NOT NULL DEFAULT 0,
+    pages INTEGER NOT NULL DEFAULT 1,
+    next_url TEXT,
+    prev_url TEXT,
+    content_hash TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    fetched_at TEXT NOT NULL,
+    accessed_at TEXT NOT NULL
+  );
+  CREATE INDEX chapter_content_kind ON chapter_content (kind, accessed_at);
+
+  CREATE TABLE bookmarks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chapter_id INTEGER NOT NULL REFERENCES chapters (id) ON DELETE CASCADE,
+    paragraph INTEGER NOT NULL DEFAULT 0,
+    excerpt TEXT,
+    note TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX bookmarks_by_chapter ON bookmarks (chapter_id);
+
+  CREATE TABLE history (
+    chapter_id INTEGER PRIMARY KEY REFERENCES chapters (id) ON DELETE CASCADE,
+    novel_id INTEGER NOT NULL REFERENCES novels (id) ON DELETE CASCADE,
+    read_at TEXT NOT NULL,
+    progress REAL NOT NULL DEFAULT 0
+  );
+  CREATE INDEX history_by_time ON history (read_at DESC);
+
+  CREATE TABLE downloads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chapter_id INTEGER NOT NULL UNIQUE REFERENCES chapters (id) ON DELETE CASCADE,
+    novel_id INTEGER NOT NULL REFERENCES novels (id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'done', 'failed', 'cancelled')),
+    error TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX downloads_by_status ON downloads (status, id);
+
+  CREATE TABLE updates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    novel_id INTEGER NOT NULL REFERENCES novels (id) ON DELETE CASCADE,
+    chapter_id INTEGER NOT NULL UNIQUE REFERENCES chapters (id) ON DELETE CASCADE,
+    found_at TEXT NOT NULL,
+    seen INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX updates_by_time ON updates (found_at DESC);
+
+  CREATE TABLE settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+
+  CREATE TABLE http_cache (
+    key TEXT PRIMARY KEY,
+    url TEXT NOT NULL,
+    status INTEGER NOT NULL,
+    etag TEXT,
+    last_modified TEXT,
+    content_type TEXT,
+    body BLOB NOT NULL,
+    final_url TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
+  );
+
+  CREATE TABLE images (
+    url TEXT PRIMARY KEY,
+    content_type TEXT NOT NULL,
+    body BLOB NOT NULL,
+    fetched_at TEXT NOT NULL
+  );
+
+  CREATE TABLE extraction_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id TEXT NOT NULL,
+    operation TEXT NOT NULL,
+    url TEXT,
+    ok INTEGER NOT NULL,
+    code TEXT,
+    message TEXT,
+    diagnostics TEXT,
+    duration_ms INTEGER,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX extraction_logs_by_source ON extraction_logs (source_id, id DESC);
+
+  CREATE TABLE repositories (
+    url TEXT PRIMARY KEY,
+    name TEXT,
+    added_at TEXT NOT NULL
+  );
+  `,
+];

@@ -1,0 +1,64 @@
+schema: folio-source/1
+id: folio.testsite.modern
+name: Quillhaven (test site)
+baseUrl: http://127.0.0.1:4100/modern
+lang: en
+version: 1.0.0
+description: >-
+  JavaScript-app layout on the local Folio test site. Search uses a JSON API, metadata comes
+  from JSON-LD, the table of contents is paginated and chapter text only exists in the
+  page's embedded __NEXT_DATA__ JSON.
+rateLimit: { requests: 8, perSeconds: 1 }
+
+search:
+  url: "{baseUrl}/api/search?q={query}&page={page}"
+  list: json:$body::results
+  link: $.url
+  title: $.title
+  cover: $.cover
+  author: $.author
+  description: $.synopsis
+  hasMore: json:$body::hasMore
+
+popular:
+  url: "{baseUrl}/api/novels?sort=popular&page={page}"
+  list: json:$body::results
+  link: $.url
+  title: $.title
+  cover: $.cover
+  author: $.author
+  description: $.synopsis
+  hasMore: json:$body::hasMore
+
+latest:
+  url: "{baseUrl}/api/novels?sort=updated&page={page}"
+  list: json:$body::results
+  link: $.url
+  title: $.title
+  cover: $.cover
+  author: $.author
+  hasMore: json:$body::hasMore
+
+novel:
+  title: xpath://h1[@class='hero-title']
+  author: jsonld:Book.author.name
+  cover: jsonld:Book.image
+  description: jsonld:Book.description
+  altTitles: { select: jsonld:Book.alternateName, all: true }
+  genres: { select: jsonld:Book.genre, all: true }
+  tags: { select: jsonld:Book.keywords, split: "," }
+  status: jsonld:Book.creativeWorkStatus
+
+chapterList:
+  list: ol.toc li
+  url: a@href
+  title:
+    - select: xpath:.//span[@class='toc-name']
+  date: time@datetime
+  # pagination is detected automatically (nav.pagination, rel=next)
+
+chapter:
+  content: json:script#__NEXT_DATA__::props.pageProps.chapter.content
+  title: json:script#__NEXT_DATA__::props.pageProps.chapter.title
+  next: json:script#__NEXT_DATA__::props.pageProps.chapter.next
+  prev: json:script#__NEXT_DATA__::props.pageProps.chapter.prev

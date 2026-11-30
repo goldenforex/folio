@@ -92,6 +92,8 @@ export function orderChapters(chapters: ChapterRef[], order: 'auto' | 'asc' | 'd
 
 export interface ChapterListOptions {
   rules?: ChapterListRules;
+  /** Return chapters in page order without de-duplication/ordering (used when merging pages). */
+  pageOrder?: boolean;
 }
 
 /** Extract the chapter links of one page (pagination is followed by the caller). */
@@ -150,7 +152,7 @@ export function extractChapterList(page: Page, opts: ChapterListOptions = {}): E
     if (chapters.length) rec.source('chapters', 'json-ld');
   }
 
-  const ordered = orderChapters(chapters, r.order ?? 'auto');
+  const ordered = opts.pageOrder ? chapters : orderChapters(chapters, r.order ?? 'auto');
   return { data: ordered, diagnostics: rec.finish() };
 }
 

@@ -33,9 +33,12 @@ export { normalizeSpace, normalizeTitle, countWords, escapeHtml, splitList } fro
  * Follow chapter-list pagination (rule or auto-detected) and merge every page's chapters.
  */
 export async function extractChapterListAll(first: Page, load: PageLoader, rules: ChapterListRules = {}): Promise<ExtractionResult<ChapterRef[]>> {
-  const res = extractChapterList(first, { rules });
+  const res = extractChapterList(first, { rules, pageOrder: true });
   const pag = rules.pagination;
-  if (pag?.auto === false && !pag.next) return res;
+  if (pag?.auto === false && !pag.next) {
+    res.data = orderChapters(res.data, rules.order ?? 'auto');
+    return res;
+  }
   const maxPages = pag?.maxPages ?? 100;
   const visited = new Set([first.url]);
   // Gather in page order first, then order the whole list once.
@@ -47,7 +50,7 @@ export async function extractChapterListAll(first: Page, load: PageLoader, rules
     if (!next || visited.has(next)) break;
     visited.add(next);
     const p = await load(next);
-    const part = extractChapterList(p, { rules });
+    const part = extractChapterList(p, { rules, pageOrder: true });
     res.diagnostics.steps.push({ strategy: `page ${pages + 1}`, ok: part.data.length > 0, detail: `${next}: ${part.data.length} chapters` });
     if (current !== first) current.dispose();
     current = p;

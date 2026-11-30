@@ -1,0 +1,140 @@
+import { Database } from '../db/database';
+
+export interface AppSettings {
+  network: {
+    allowedPrivateHosts: string[];
+    respectRobots: boolean;
+    timeoutSeconds: number;
+    /** Default maximum requests per second to one host. */
+    requestsPerSecond: number;
+    cacheTtlMinutes: number;
+    maxMegabytes: number;
+    userAgent: string;
+  };
+  updates: {
+    /** 0 = manual only. */
+    intervalHours: number;
+    autoDownload: boolean;
+    notify: boolean;
+    concurrency: number;
+    lastRunAt: string | null;
+  };
+  downloads: { concurrency: number; retries: number };
+  cache: { maxCachedChapters: number };
+  reader: {
+    theme: 'light' | 'dark' | 'sepia' | 'black';
+    fontFamily: string;
+    fontSize: number;
+    lineHeight: number;
+    paragraphSpacing: number;
+    margins: number;
+    maxWidth: number;
+    textAlign: 'left' | 'justify';
+    prefetchNext: boolean;
+    tapToToggle: boolean;
+  };
+  library: { sort: string; display: 'grid' | 'list'; showUnreadBadge: boolean };
+  app: { theme: 'system' | 'light' | 'dark' };
+}
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  network: {
+    allowedPrivateHosts: [],
+    respectRobots: true,
+    timeoutSeconds: 20,
+    requestsPerSecond: 1,
+    cacheTtlMinutes: 30,
+    maxMegabytes: 15,
+    userAgent: 'Folio/0.1 (local light novel reader; +https://github.com/)',
+  },
+  updates: { intervalHours: 12, autoDownload: false, notify: true, concurrency: 2, lastRunAt: null },
+  downloads: { concurrency: 2, retries: 3 },
+  cache: { maxCachedChapters: 400 },
+  reader: { theme: 'dark', fontFamily: 'Literata', fontSize: 19, lineHeight: 1.75, paragraphSpacing: 1, margins: 20, maxWidth: 720, textAlign: 'left', prefetchNext: true, tapToToggle: true },
+  library: { sort: 'lastRead', display: 'grid', showUnreadBadge: true },
+  app: { theme: 'system' },
+};
+
+type Section = keyof AppSettings;
+
+function clampNumber(v: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+}
+
+/** Validates values coming from the UI so a bad setting can never break the core. */
+function sanitize(section: Section, value: any): any {
+  const d = DEFAULT_SETTINGS[section] as any;
+  const out: any = { ...d, ...(value ?? {}) };
+  for (const k of Object.keys(out)) if (!(k in d)) delete out[k];
+  switch (section) {
+    case 'network':
+      out.allowedPrivateHosts = Array.isArray(out.allowedPrivateHosts) ? out.allowedPrivateHosts.map(String).map((s: string) => s.trim()).filter(Boolean).slice(0, 50) : [];
+      out.respectRobots = !!out.respectRobots;
+      out.timeoutSeconds = clampNumber(out.timeoutSeconds, 3, 120, d.timeoutSeconds);
+      out.requestsPerSecond = clampNumber(out.requestsPerSecond, 0.05, 10, d.requestsPerSecond);
+      out.cacheTtlMinutes = clampNumber(out.cacheTtlMinutes, 0, 10080, d.cacheTtlMinutes);
+      out.maxMegabytes = clampNumber(out.maxMegabytes, 1, 100, d.maxMegabytes);
+      out.userAgent = String(out.userAgent || d.userAgent).slice(0, 200);
+      break;
+    case 'updates':
+      out.intervalHours = clampNumber(out.intervalHours, 0, 24 * 14, d.intervalHours);
+      out.concurrency = clampNumber(out.concurrency, 1, 4, d.concurrency);
+      out.autoDownload = !!out.autoDownload;
+      out.notify = !!out.notify;
+      break;
+    case 'downloads':
+      out.concurrency = clampNumber(out.concurrency, 1, 4, d.concurrency);
+      out.retries = clampNumber(out.retries, 0, 10, d.retries);
+      break;
+    case 'cache':
+      out.maxCachedChapters = clampNumber(out.maxCachedChapters, 20, 100000, d.maxCachedChapters);
+      break;
+    case 'reader':
+      if (!['light', 'dark', 'sepia', 'black'].includes(out.theme)) out.theme = d.theme;
+      out.fontSize = clampNumber(out.fontSize, 12, 40, d.fontSize);
+      out.lineHeight = clampNumber(out.lineHeight, 1, 3, d.lineHeight);
+      out.paragraphSpacing = clampNumber(out.paragraphSpacing, 0, 4, d.paragraphSpacing);
+      out.margins = clampNumber(out.margins, 0, 120, d.margins);
+      out.maxWidth = clampNumber(out.maxWidth, 360, 1600, d.maxWidth);
+      if (!['left', 'justify'].includes(out.textAlign)) out.textAlign = d.textAlign;
+      out.fontFamily = String(out.fontFamily || d.fontFamily).slice(0, 80);
+      break;
+  }
+  return out;
+}
+
+export class SettingsService {
+  private cache: AppSettings | null = null;
+  constructor(private readonly db: Database) {}
+
+  get(): AppSettings {
+    if (this.cache) return this.cache;
+    const rows = this.db.all<{ key: string; value: string }>('SELECT key, value FROM settings');
+    const stored: Record<string, unknown> = {};
+    for (const r of rows) {
+      try {
+        stored[r.key] = JSON.parse(r.value);
+      } catch {
+        /* ignore corrupt row; defaults apply */
+      }
+    }
+    const out: any = {};
+    for (const section of Object.keys(DEFAULT_SETTINGS) as Section[]) out[section] = sanitize(section, stored[section]);
+    this.cache = out as AppSettings;
+    return this.cache;
+  }
+
+  update(patch: Partial<{ [K in Section]: Partial<AppSettings[K]> }>): AppSettings {
+    const current = this.get();
+    this.db.transaction(() => {
+      for (const [section, value] of Object.entries(patch) as [Section, any][]) {
+        if (!(section in DEFAULT_SETTINGS)) continue;
+        const merged = sanitize(section, { ...(current[section] as any), ...value });
+        this.db.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', section, JSON.stringify(merged));
+      }
+    });
+    this.cache = null;
+    return this.get();
+  }
+}

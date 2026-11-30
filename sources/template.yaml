@@ -1,0 +1,65 @@
+# Folio source template. Copy this file, change the values and install it from
+# Extensions > Add source > Paste definition. See docs/PLUGIN_GUIDE.md for every option.
+#
+# Only use sources you are allowed to read. Folio respects robots.txt and rate limits and
+# never bypasses logins, paywalls or CAPTCHAs.
+
+schema: folio-source/1
+id: template.example            # unique: lowercase letters, digits, ".", "_" or "-"
+name: Template (example.com)
+baseUrl: https://example.com
+lang: en
+version: 1.0.0
+description: Annotated template. Replace the selectors with ones for your site.
+rateLimit: { requests: 1, perSeconds: 2 }   # at most 1 request every 2 seconds
+
+# --- Search -------------------------------------------------------------------------------
+# Template variables: {baseUrl} {query} {page} {pageIndex} {genre} {novelUrl} {novelPath}
+# {novelSlug} {setting.KEY}. Leave out `list` and the fields to let Folio detect result cards.
+search:
+  url: "{baseUrl}/?s={query}&page={page}"
+  list: .search-result            # one element per novel
+  link: a@href                    # @attr reads an attribute; default is the text
+  title: h3
+  cover: img@src                  # lazy-loading attributes (data-src...) are handled for @src
+  author: .author
+
+# --- Novel page ---------------------------------------------------------------------------
+# Every field is optional: Folio falls back to JSON-LD, OpenGraph, microdata and heuristics.
+# A list of rules is a list of fallbacks tried in order.
+novel:
+  title: [h1.novel-title, "meta:og:title"]
+  author: "xpath://span[contains(., 'Author')]/following-sibling::a[1]"
+  cover: .cover img@src
+  description: .synopsis
+  genres: { select: .genres a, all: true }
+  status: .status
+  statusMap: { "en cours": ongoing, "terminé": completed }
+
+# --- Chapter list -------------------------------------------------------------------------
+chapterList:
+  list: ul.chapters li
+  url: a@href
+  title: a
+  date: .date
+  order: auto                     # auto | asc | desc (order on the page)
+  # request: { url: "{novelUrl}/chapters" }   # when the list is on another URL
+  # pagination: { next: "a.next@href" }        # otherwise detected automatically
+
+# --- Chapter page -------------------------------------------------------------------------
+chapter:
+  content: [.chapter-content, article]
+  remove: [.ads, .share-buttons]  # removed before cleaning
+  filters: ["^Translator:"]       # paragraphs matching these regexes are dropped
+  # pagination: { next: "a.next-page@href" }   # chapters split across pages
+
+# --- Optional sandboxed script ------------------------------------------------------------
+# Hooks: parseSearch(url), parseListing(url), parseNovel(url), parseChapterList(url, novelUrl),
+# parseChapter(url), chapterListUrl(novelUrl). Available helpers: select(css, within),
+# selectOne, xpath, value(rule, within), values, textOf, htmlOf, attr, resolve, jsonLd(),
+# embedded(locator, path), chapterNumber(title, url), parseDate(text), log(...).
+# script: |
+#   function parseChapter(url) {
+#     var parts = select('.chapter-part');
+#     return parts.map(function (p) { return htmlOf(p); }).join('');
+#   }

@@ -1,0 +1,55 @@
+schema: folio-source/1
+id: folio.testsite.archive
+name: 青云书阁 Archive (test site)
+baseUrl: http://127.0.0.1:4100/archive
+lang: en
+version: 1.0.0
+description: >-
+  2000s table layout on the local Folio test site: POST search, Chinese chapter numbering,
+  <br>-separated text and chapters split over two pages. The chapter list lives on a separate
+  page and is read by a sandboxed parser script.
+rateLimit: { requests: 8, perSeconds: 1 }
+
+search:
+  url: "{baseUrl}/search.php"
+  method: POST
+  body: "searchkey={query}&searchtype=articlename"
+  list: xpath://table[@class='grid']//tr[td]
+  link: td.odd a@href
+  title: td.odd a
+  author: xpath:./td[3]
+  latestChapter: td.even a
+
+popular:
+  url: "{baseUrl}/top.html"
+  list: xpath://table[@class='grid']//tr[td]
+  link: td.odd a@href
+  title: td.odd a
+  author: xpath:./td[3]
+  latestChapter: td.even a
+
+novel:
+  title: table.bookinfo h1
+  author: { select: "xpath://p[starts-with(., '作者')]", regex: "作者[:：]\\s*(.+)" }
+  cover: table.bookinfo img@src
+  description: "#intro"
+  genres: { select: "xpath://p[starts-with(., '类型')]", regex: "类型[:：]\\s*(.+)", split: "\\s*/\\s*" }
+  status: "xpath://p[starts-with(., '状态')]"
+  statusMap: { "完结": completed, "连载": ongoing }
+
+chapter:
+  content: "#content"
+  # "下一页" (next page) links are followed automatically; the two pages are merged.
+
+script: |
+  // Source-specific hooks. This code runs in Folio's QuickJS sandbox: it can query the
+  // current document through select()/xpath()/value(), but has no network or file access.
+  function chapterListUrl(novelUrl) {
+    return novelUrl.replace(/\/?$/, '/') + 'index.html';
+  }
+  function parseChapterList(url) {
+    return select('dl.chapterlist dd a').map(function (a) {
+      var n = chapterNumber(a.text);
+      return { url: a.attrs.href, title: a.text, number: a.text.indexOf('序章') === 0 ? null : n.number };
+    });
+  }

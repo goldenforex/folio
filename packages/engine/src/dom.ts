@@ -1,6 +1,6 @@
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { normalizeSpace } from './text';
-import { extractJsonLd, findEmbeddedJson } from './structured';
+import { extractJsonLd, findEmbeddedJson, tryParseJson } from './structured';
 
 const silentConsole = new VirtualConsole();
 
@@ -62,7 +62,8 @@ export class Page {
   /** JSON embedded in the page: an element (`script#__NEXT_DATA__`) or a JS variable (`var(name)`). */
   embedded(locator: string): unknown {
     if (this.embeddedCache.has(locator)) return this.embeddedCache.get(locator);
-    const value = findEmbeddedJson(this.document, locator);
+    // "$body": the whole response is JSON (API endpoints)
+    const value = locator === '$body' ? tryParseJson(this.html.trim()) : findEmbeddedJson(this.document, locator);
     this.embeddedCache.set(locator, value);
     return value;
   }

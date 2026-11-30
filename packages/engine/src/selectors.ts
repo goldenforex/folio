@@ -224,11 +224,20 @@ export function paragraphText(el: Element): string {
 }
 
 /** Convert a raw match into a string value according to `attr`. */
+/** Normalise whitespace inside paragraphs but keep blank-line paragraph breaks. */
+export function normalizeParagraphs(s: string): string {
+  return s
+    .split(/\n\s*\n/)
+    .map((p) => normalizeSpace(p))
+    .filter(Boolean)
+    .join('\n\n');
+}
+
 export function matchValue(m: Match, attr?: string): string | undefined {
-  if (typeof m === 'string') return normalizeSpace(m) || undefined;
+  if (typeof m === 'string') return (attr === 'paragraphs' ? normalizeParagraphs(m) : normalizeSpace(m)) || undefined;
   if (m instanceof JsonScope) {
     const t = jsonToText(m.value);
-    return t ? (attr === 'html' ? t : normalizeSpace(t)) : undefined;
+    return t ? (attr === 'html' ? t : attr === 'paragraphs' ? normalizeParagraphs(t) : normalizeSpace(t)) : undefined;
   }
   if (!isElement(m)) return undefined;
   const a = attr ?? 'text';
@@ -265,7 +274,7 @@ function asRuleObjects(rule: FieldRule): RuleObject[] {
   return list.map((r) => (typeof r === 'string' ? { select: r } : r)).filter((r) => r && typeof r.select === 'string');
 }
 
-function postProcess(values: string[], r: RuleObject): string[] {
+function postProcess(values: string[], r: RuleObject, attr?: string): string[] {
   let out = values;
   if (r.regex) {
     const re = safeRegExp(r.regex, 'i');
@@ -286,7 +295,7 @@ function postProcess(values: string[], r: RuleObject): string[] {
       return s;
     });
   }
-  out = out.map((v) => (r.attr === 'html' ? v.trim() : normalizeSpace(v))).filter((v) => v.length > 0);
+  out = out.map((v) => (attr === 'html' ? v.trim() : attr === 'paragraphs' ? normalizeParagraphs(v) : normalizeSpace(v))).filter((v) => v.length > 0);
   if (r.split) out = out.flatMap((v) => splitList(v, r.split === ',' ? /\s*,\s*/ : new RegExp(r.split!)));
   return out;
 }
@@ -319,7 +328,7 @@ export function evalStrings(page: Page, scope: Scope | undefined, rule: FieldRul
         }
       }
     }
-    values = postProcess(values, r);
+    values = postProcess(values, r, attr);
     if (values.length) return values;
     if (r.default !== undefined) return [r.default];
   }

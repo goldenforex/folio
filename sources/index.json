@@ -1,0 +1,10 @@
+{
+  "name": "Folio bundled sources",
+  "description": "Sources that ship with Folio. The test-site sources need the local test site (npm run testsite).",
+  "sources": [
+    { "id": "folio.testsite.classic", "name": "Moonlit Library (test site)", "lang": "en", "version": "1.0.0", "file": "testsite-classic.json", "baseUrl": "http://127.0.0.1:4100/classic", "description": "WordPress-style layout, CSS selector rules." },
+    { "id": "folio.testsite.modern", "name": "Quillhaven (test site)", "lang": "en", "version": "1.0.0", "file": "testsite-modern.yaml", "baseUrl": "http://127.0.0.1:4100/modern", "description": "JSON API, JSON-LD and embedded JSON." },
+    { "id": "folio.testsite.archive", "name": "青云书阁 Archive (test site)", "lang": "en", "version": "1.0.0", "file": "testsite-archive.yaml", "baseUrl": "http://127.0.0.1:4100/archive", "description": "Table layout, multi-page chapters, sandboxed script." },
+    { "id": "template.example", "name": "Template: copy me", "lang": "en", "version": "1.0.0", "file": "template.yaml", "description": "Annotated template for writing your own source." }
+  ]
+}
