@@ -30,7 +30,7 @@ Requires Node.js 22.13 or newer. There are no native build steps (SQLite is Node
 `node:sqlite`).
 
 ```bash
-cd folio
+git clone https://github.com/goldenforex/folio.git && cd folio
 ```
 
 ```bash
@@ -51,7 +51,7 @@ bundled sources, so you can try everything straight away.
 
 ### Desktop shortcut
 
-On Windows, run this once from the `folio` folder:
+On Windows, run this once from the Folio folder:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File desktop\create-shortcut.ps1
