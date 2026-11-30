@@ -1,0 +1,145 @@
+# Architecture
+
+```
+ ┌────────────┐  HTTP/JSON + SSE   ┌──────────────────────────── @folio/server ─┐
+ │  @folio/web │ ─────────────────▶ │ routes · Host/Origin checks · image proxy  │
+ └────────────┘                     └───────────────┬────────────────────────────┘
+                                                    │ createFolio()
+ ┌──────────────────────────────── @folio/core ─────▼───────────────────────────────┐
+ │ LibraryService  NovelService  ContentService  ReadingService  DownloadService     │
+ │ UpdateService   DiscoveryService  ExportService  BackupService  ImageService      │
+ │                         │                                                         │
+ │                  SourceManager ── isolation, timeouts, logs, health, repos        │
+ │                         │ SourceContext (fetch bound to the plugin's own hosts)   │
+ │   Fetcher (SSRF, robots, rate limit, cache)        Database (SQLite + migrations) │
+ └─────────────────────────┼─────────────────────────────────────────────────────────┘
+                           │ SourcePlugin interface
+ ┌──────────── @folio/plugins ──────────────┐     ┌──────────── @folio/engine ─────────┐
+ │ DeclarativeSource (JSON/YAML definition)  │ ──▶ │ Page · selectors · metadata ·      │
+ │ ScriptSandbox (QuickJS hooks)             │     │ chapters · content · pagination ·  │
+ │ AutoSource / built-in TS plugins          │     │ listing · analyze · diagnostics    │
+ └───────────────────────────────────────────┘     └────────────────────────────────────┘
+```
+
+Dependencies point downwards only. The engine knows nothing about plugins, databases or HTTP.
+Plugins know the engine and an abstract `SourceContext`. The core composes everything.
+
+## 1. Universal extraction engine (`packages/engine`)
+
+Pure functions over parsed HTML. Network access is injected as a `PageLoader` callback for
+multi-page documents.
+
+```ts
+const page = new Page(html, url);                  // jsdom, scripts never run
+extractNovelMetadata(page, { rules? })             // -> { data: NovelMetadata, diagnostics }
+extractChapterList(page, { rules? })               // one page
+extractChapterListAll(page, load, rules?)          // follows TOC pagination
+extractChapterPage(page, { rules?, strategies?, knownTitle? })
+extractChapter(page, load, opts)                   // merges multi-page chapters
+extractListing(page, rules?)                       // search, popular, latest, genre results
+analyzePage(page)                                  // discovery report + suggested rules
+```
+
+Every result carries `Diagnostics { steps[], warnings[], sources{field: strategy} }`. A failure
+throws `ExtractionError { code, message, diagnostics }` with one of these codes: `NO_TITLE`,
+`NO_CHAPTERS`, `EMPTY_CONTENT`, `CONTENT_TOO_SHORT`, `CHAPTER_LOCKED`, `BLOCKED`, `JS_REQUIRED`,
+`INVALID_RULE`.
+
+**Chapter fallback chain** (`chapter.ts`): source parsers marked `first`, then each configured
+rule alternative, then well-known semantic containers, then the text-density heuristic, then
+Readability, then JSON-LD `articleBody`, then embedded JSON, then source parsers marked `last`.
+Each candidate is cleaned and quality-checked, so a navigation block or a "log in to read"
+notice never counts as a chapter.
+
+**Cleaning** (`content.ts`) removes scripts, forms, nav, asides, hidden elements, ad and share
+containers (guarded so a class-name heuristic can never delete most of the text), user
+`remove` selectors and navigation lines. It rebuilds the text as whitelisted blocks (p, h2–h4,
+blockquote, lists, pre, hr, figure/img) with inline emphasis and ruby text, turns
+`<br>`-separated text into paragraphs, converts scene breaks to `<hr>`, drops consecutive
+duplicate paragraphs and a repeated title, and normalises whitespace and entities.
+
+**Metadata** (`metadata.ts`) tries per field: rule, JSON-LD (Book, CreativeWork…), embedded
+JSON (Next.js and Nuxt payloads), OpenGraph and meta tags, microdata, "Label: value" pairs in
+several languages, then link heuristics (`/genre/`, `/tag/`, `/author/`).
+
+**Chapter lists** (`chapters.ts`) group chapter-like links by container, parse numbers
+(including Chinese numerals and volumes) and dates (absolute and relative), remove duplicates
+and normalise the order to ascending.
+
+## 2. Plugin system (`packages/plugins`)
+
+```ts
+interface SourcePlugin {
+  manifest: SourceManifest;                    // id, name, baseUrl, lang, version, capabilities, settings, rateLimit
+  search(ctx, query, page): Promise<PagedResult<NovelSummary>>;
+  listing?(ctx, 'popular' | 'latest', page);
+  genre?(ctx, genre, page);
+  novel(ctx, url): Promise<SourceResult<NovelMetadata>>;
+  chapters(ctx, novelUrl): Promise<SourceResult<ChapterRef[]>>;
+  chapter(ctx, url, knownTitle?): Promise<SourceResult<ChapterContent>>;
+  matches(url): boolean;
+}
+interface SourceContext { fetch; page; engine; settings; log; signal }
+```
+
+- `DeclarativeSource` turns a JSON or YAML definition into a plugin. Every field goes through
+  the engine, so the automatic fallbacks still apply when a rule breaks.
+- `ScriptSandbox` runs optional hooks (`parseSearch`, `parseNovel`, `parseChapterList`,
+  `parseChapter`, `chapterListUrl`) in QuickJS with a memory cap (32 MB), a CPU deadline (2 s
+  per call), and no network, file system or timers. The script queries the host's DOM through a
+  JSON bridge (`select`, `xpath`, `value`, `jsonLd`, `embedded`…).
+- `AutoSource` (built in) reads any pasted URL using automatic extraction only.
+- Trusted first-party TypeScript plugins can be registered with
+  `SourceManager.registerBuiltin()`.
+
+## 3. Core services (`packages/core`)
+
+| Module | Responsibility |
+| --- | --- |
+| `db/` | `Database` wrapper with prepared-statement cache, savepoint transactions and `PRAGMA user_version` migrations |
+| `net/fetcher.ts` | URL validation, SSRF guard (blocks private, loopback, link-local, CGNAT and IPv4-mapped addresses, and pins the checked address at connect time), robots.txt (RFC 9309), per-host rate limiting and Crawl-delay, Retry-After backoff, timeouts, 15 MB cap, charset decoding, HTTP cache with ETag/Last-Modified revalidation |
+| `services/sources.ts` | Install, update (keeps settings, refuses downgrades), remove, enable, configure, self-test, extraction log, health, repositories. Every call runs with a timeout and error classification. A broken plugin is marked and isolated. Declarative plugins may only fetch their own hosts. |
+| `services/novels.ts` | Metadata manager and chapter manager: upsert by (source, URL), chapter-list sync by URL (new, renamed, removed), neighbours, cross-source matching by normalised title |
+| `services/library.ts` | Library membership, categories, reading status, sort, filter and search, stats |
+| `services/content.ts` | Compressed chapter store (`download` kept, `cache` LRU-evicted) and the reader view |
+| `services/reading.ts` | Progress with exact anchors (paragraph and offset), completion, history, bookmarks, "continue" target |
+| `services/downloads.ts` | Persistent queue, one job per source at a time, retries with backoff, cancellation, no duplicates (cached chapters are promoted without refetching) |
+| `services/updates.ts` | Scheduler, per-source grouping and intervals, updates feed, notifications, auto-download |
+| `services/discovery.ts` | URL analysis, rule preview, definition builder, multi-source search grouped by work |
+| `services/export.ts` | EPUB 3 (+NCX), TXT, HTML, metadata JSON |
+| `services/backup.ts` | gzip JSON backup and idempotent merge-restore |
+
+### Database schema
+
+`sources`, `novels` (unique source+url, `title_key` for cross-source matching), `categories`,
+`novel_categories`, `chapters` (unique novel+url, position, read state, progress, anchor,
+`removed` flag), `chapter_content` (deflate-compressed HTML, kind download or cache),
+`bookmarks`, `history`, `downloads`, `updates`, `settings`, `http_cache`, `images`,
+`extraction_logs`, `repositories`. Foreign keys cascade from novels to chapters to content.
+Novels are not deleted when their source is uninstalled, so downloads stay readable offline.
+
+## 4. Server (`packages/server`)
+
+REST endpoints under `/api` (see `src/app.ts`), Server-Sent Events at `/api/events` for
+downloads, update progress and library changes, an image proxy with a sandbox CSP, and file
+responses for exports and backups. Local-only hardening: binds to 127.0.0.1, rejects foreign
+`Host` headers (DNS rebinding), cross-origin writes, and non-JSON bodies on mutating routes
+(CSRF).
+
+## 5. Frontend (`packages/web`)
+
+Mobile-first React app with bottom navigation (a side rail on wide screens): Home, Discover,
+Library, Updates, Extensions, Settings, plus the novel page, reader, source detail, source
+creator, downloads and history screens. TanStack Query caches API data and SSE events
+invalidate it.
+
+## Adding a new website
+
+1. **No code:** Discover > Add website. Analyse a page, adjust and preview the rules, save.
+2. **Definition file:** copy `sources/template.yaml`, fill in selectors, then install it from
+   Extensions > Add source (or publish it in a repository index).
+3. **Hard cases:** add a `script` with parser hooks. It still runs sandboxed.
+4. **First-party TypeScript plugin:** implement `SourcePlugin` and register it with
+   `registerBuiltin`.
+
+None of these paths touches the engine or the application core.

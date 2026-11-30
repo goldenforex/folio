@@ -115,6 +115,13 @@ describe('novel metadata', () => {
     expect(diagnostics.sources.title).toBe('json-ld');
   });
 
+  it('strips "Label:" prefixes from rule values and splits single-value lists', () => {
+    const p = new Page('<h1>X</h1><p class="a">作者：Priya N</p><p class="g">类型：Science Fiction / Comedy</p>', 'https://a.example/');
+    const { data } = extractNovelMetadata(p, { rules: { author: '.a', genres: '.g' } });
+    expect(data.author).toBe('Priya N');
+    expect(data.genres).toEqual(['Science Fiction', 'Comedy']);
+  });
+
   it('throws NO_TITLE with diagnostics for pages without a title', () => {
     const p = new Page('<html><body><div></div></body></html>', 'https://x.example/');
     expectExtractionError(() => extractNovelMetadata(p), 'NO_TITLE');

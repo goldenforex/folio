@@ -119,13 +119,22 @@ export interface MetadataOptions {
   rules?: NovelRules;
 }
 
+/** "Author: Name" -> "Name" when the prefix is this field's label (rules often select the whole line). */
+function stripLabel(field: Field, v: string): string {
+  const label = (LABELS as Record<string, RegExp>)[field];
+  if (!label) return v;
+  const m = /^([^:：]{1,30})[:：]\s*(.+)$/s.exec(v);
+  return m && label.test(m[1].trim() + ':') ? m[2].trim() : v;
+}
+
 function pick(rec: DiagnosticsRecorder, field: Field, attempts: Array<[string, () => string[] | string | undefined]>): string[] {
   const norm = field === 'description' ? (v: string) => v.replace(/[ \t\u00A0]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim() : normalizeSpace;
   for (const [strategy, fn] of attempts) {
     let values: string[] = [];
     try {
       const r = fn();
-      values = (Array.isArray(r) ? r : r ? [r] : []).map((v) => norm(v)).filter(Boolean);
+      values = (Array.isArray(r) ? r : r ? [r] : []).map((v) => stripLabel(field, norm(v))).filter(Boolean);
+      if (field === 'genres' || field === 'tags' || field === 'altTitles') values = values.flatMap((v) => (values.length === 1 && /[,/;|]/.test(v) ? splitList(v) : [v]));
     } catch (e) {
       rec.step(strategy, false, `error: ${(e as Error).message}`, field);
       continue;
@@ -203,7 +212,7 @@ export function extractNovelMetadata(page: Page, opts: MetadataOptions = {}): Ex
       'heuristic',
       () => {
         const el = doc.querySelector(
-          '[itemprop="description"], .summary__content, .description, .desc, .synopsis, .summary, #synopsis, #description, .novel-summary, .book-intro, [class*="synopsis" i], [class*="description" i]'
+          '[itemprop="description"], .summary__content, .description, .desc, .synopsis, .summary, #synopsis, #description, #intro, .intro, .novel-summary, .book-intro, [class*="synopsis" i], [class*="description" i]'
         );
         const t = el ? paragraphText(el) : '';
         return t.length > 20 ? t : undefined;

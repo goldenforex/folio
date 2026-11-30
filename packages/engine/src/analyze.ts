@@ -173,6 +173,10 @@ export function analyzePage(page: Page): SiteAnalysis {
   } else if (analysis.listing && analysis.listing.count >= 3) {
     analysis.pageType = 'listing';
     analysis.confidence = Math.min(1, 0.4 + analysis.listing.count / 30);
+  } else if (analysis.novel?.data.author && (analysis.novel.data.description || analysis.novel.data.genres.length)) {
+    // a novel information page whose chapter list lives elsewhere
+    analysis.pageType = 'novel';
+    analysis.confidence = 0.45;
   } else if (chapterLinks >= 3) {
     analysis.pageType = 'novel';
     analysis.confidence = 0.4;
