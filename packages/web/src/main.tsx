@@ -14,6 +14,7 @@ import Updates from './pages/Updates';
 import Extensions from './pages/Extensions';
 import NovelPage from './pages/Novel';
 import Settings from './pages/Settings';
+import { AuthGate } from './pages/Auth';
 import './styles.css';
 
 const Reader = lazy(() => import('./pages/Reader'));
@@ -123,7 +124,9 @@ async function boot() {
         <ToastProvider>
           <ConfirmProvider>
             <BrowserRouter>
-              <Shell />
+              <AuthGate>
+                <Shell />
+              </AuthGate>
             </BrowserRouter>
           </ConfirmProvider>
         </ToastProvider>

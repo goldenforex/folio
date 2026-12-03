@@ -1,8 +1,10 @@
 /**
  * Folio server entry point.
  *
- *   FOLIO_PORT           HTTP port (default 4300)
- *   FOLIO_HOST           bind address (default 127.0.0.1: local only)
+ *   --host <addr> / FOLIO_HOST   bind address (default 127.0.0.1: this computer only;
+ *                                0.0.0.0 to reach Folio from your phone and other devices)
+ *   --port <n>    / FOLIO_PORT   HTTP port (default 4300)
+ *   FOLIO_PASSWORD               owner password (required for Docker / remote use; applied at start)
  *   FOLIO_DATA_DIR       where folio.db lives (default ./data)
  *   FOLIO_ALLOWED_HOSTS  extra Host header names to accept, comma separated
  *   FOLIO_DEV=1          also start the local test site and install its sources
@@ -18,8 +20,12 @@ import { alreadyRunning, openApp } from './open';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..', '..');
-const port = Number(process.env.FOLIO_PORT ?? 4300);
-const host = process.env.FOLIO_HOST ?? '127.0.0.1';
+const arg = (name: string) => {
+  const i = process.argv.indexOf(`--${name}`);
+  return i > 0 ? process.argv[i + 1] : undefined;
+};
+const port = Number(arg('port') ?? process.env.FOLIO_PORT ?? 4300);
+const host = arg('host') ?? process.env.FOLIO_HOST ?? '127.0.0.1';
 const dataDir = resolve(process.env.FOLIO_DATA_DIR ?? join(root, 'data'));
 const open = process.argv.includes('--open');
 const base = `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${port}`;
@@ -55,13 +61,29 @@ if (process.env.FOLIO_DEV === '1') {
   }
 }
 
+if (process.env.FOLIO_PASSWORD) {
+  const { AuthService } = await import('./auth');
+  if (new AuthService(folio.db).ensurePassword(process.env.FOLIO_PASSWORD)) console.log('Password set from FOLIO_PASSWORD.');
+}
+
 const app = await buildServer(folio, {
+  port,
+  host,
   webDir: join(root, 'packages', 'web', 'dist'),
   allowedHosts: (process.env.FOLIO_ALLOWED_HOSTS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
 });
 await app.listen({ port, host });
 console.log(`Folio:      http://${host === '0.0.0.0' ? 'localhost' : host}:${port}/`);
 console.log(`Data:       ${dataDir}`);
+if (host === '0.0.0.0' || host === '::') {
+  const { lanUrls } = await import('./app');
+  const { AuthService } = await import('./auth');
+  if (process.env.FOLIO_IN_DOCKER) console.log(`Open http://<this server's address>:<published port>/ from your devices and sign in.`);
+  for (const u of lanUrls(port)) console.log(`On your network: ${u}`);
+  if (!new AuthService(folio.db).configured) {
+    console.log('\nNo password is set yet, so other devices cannot use Folio. Open Folio on this computer and set one in Settings > Security, or run: npm run password');
+  }
+}
 if (open) openApp(`${base}/`);
 
 const shutdown = async () => {

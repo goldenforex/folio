@@ -16,7 +16,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/web/tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "serve:dev": "FOLIO_DEV=1 node --disable-warning=ExperimentalWarning --import tsx packages/server/src/main.ts"
+    "serve:dev": "FOLIO_DEV=1 node --disable-warning=ExperimentalWarning --import tsx packages/server/src/main.ts",
+    "password": "node --disable-warning=ExperimentalWarning --import tsx packages/server/src/password.ts",
+    "serve:lan": "npm run serve -- --host 0.0.0.0"
   },
   "engines": {
     "node": ">=22.13"

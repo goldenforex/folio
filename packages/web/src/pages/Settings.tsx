@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronRight, Download, HardDrive, History as HistoryIcon, Upload } from 'lucide-react';
-import { api, type StorageInfo } from '../api';
+import { ChevronRight, Copy, Download, HardDrive, History as HistoryIcon, KeyRound, LogOut, Smartphone, Upload } from 'lucide-react';
+import { api, type AuthStatus, type StorageInfo } from '../api';
 import { platform } from '../platform';
 import { Spinner, Switch, TopBar, useConfirm, useErrorToast, useToast } from '../components/ui';
 import { bytes, download, FONT_STACKS, timeAgo, useSettings } from '../hooks';
@@ -21,6 +21,85 @@ function Row({ title, sub, children }: { title: string; sub?: string; children: 
 
 function Num({ value, onChange, min, max, step = 1, width = 90 }: { value: number; onChange: (v: number) => void; min: number; max: number; step?: number; width?: number }) {
   return <input className="input" type="number" style={{ width }} value={value} min={min} max={max} step={step} onChange={(e) => e.target.value !== '' && onChange(Number(e.target.value))} />;
+}
+
+function SecuritySection() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const onError = useErrorToast();
+  const confirm = useConfirm();
+  const status = useQuery({ queryKey: ['auth'], queryFn: () => api.get<AuthStatus>('/auth/status'), staleTime: 30_000 });
+  const sessions = useQuery({ queryKey: ['auth-sessions'], queryFn: () => api.get<Array<{ createdAt: string; lastUsedAt: string; userAgent: string | null; ip: string | null }>>('/auth/sessions'), enabled: !!status.data?.configured });
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [again, setAgain] = useState('');
+  const save = useMutation({
+    mutationFn: () => api.post('/auth/password', { current, password: next }),
+    onSuccess: () => {
+      toast(status.data?.configured ? 'Password changed. Other devices were signed out.' : 'Password set. You can now sign in from your phone.', 'success');
+      setCurrent('');
+      setNext('');
+      setAgain('');
+      qc.invalidateQueries({ queryKey: ['auth'] });
+      qc.invalidateQueries({ queryKey: ['auth-sessions'] });
+    },
+    onError,
+  });
+  const logout = useMutation({ mutationFn: () => api.post('/auth/logout', {}), onSuccess: () => location.reload() });
+  const logoutAll = useMutation({ mutationFn: () => api.post<{ signedOut: number }>('/auth/logout-all', {}), onSuccess: (r) => (toast(`Signed out ${r.signedOut} other device(s)`), qc.invalidateQueries({ queryKey: ['auth-sessions'] })), onError });
+  const st = status.data;
+  if (!st) return null;
+  const mismatch = next && again && next !== again;
+  return (
+    <section className="section">
+      <div className="section-head"><h2>Security and devices</h2></div>
+      <div className="list">
+        <div className="row" style={{ display: 'block' }}>
+          <div className="title"><Smartphone size={16} style={{ verticalAlign: -3 }} /> Open Folio on your phone</div>
+          {!st.networkAccess ? (
+            <div className="sub wrap">Folio is only listening on this computer. Start it with network access (the desktop shortcut does this, or run <span className="mono">npm run serve:lan</span>), then open the address shown here on your phone.</div>
+          ) : !st.configured ? (
+            <div className="sub wrap">Set a password below first. Other devices cannot use Folio until you do.</div>
+          ) : (
+            <>
+              <div className="sub wrap" style={{ marginBottom: 8 }}>On the same Wi-Fi, open one of these addresses in Safari, sign in, then use Share &gt; Add to Home Screen for an app icon.</div>
+              {!st.addresses.length && <div className="sub wrap">Use this server's address and port, for example <span className="mono">http://my-server:4300/</span>.</div>}
+              {st.addresses.map((a) => (
+                <div key={a} className="inline" style={{ marginBottom: 6 }}>
+                  <span className="mono">{a}</span>
+                  <button className="btn sm ghost" onClick={() => navigator.clipboard?.writeText(a).then(() => toast('Copied'))}><Copy /> Copy</button>
+                </div>
+              ))}
+              <div className="hint">Away from home: install Tailscale on this computer and your phone, then use this computer's Tailscale address. See the README.</div>
+            </>
+          )}
+        </div>
+        <form className="row" style={{ display: 'block' }} onSubmit={(e) => (e.preventDefault(), save.mutate())}>
+          <div className="title" style={{ marginBottom: 8 }}><KeyRound size={16} style={{ verticalAlign: -3 }} /> {st.configured ? 'Change password' : 'Set a password'}</div>
+          {st.configured && <input className="input" type="password" placeholder="Current password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} style={{ marginBottom: 8 }} />}
+          <input className="input" type="password" placeholder="New password (at least 8 characters)" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} style={{ marginBottom: 8 }} />
+          <input className="input" type="password" placeholder="Repeat the new password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
+          {mismatch && <div className="hint" style={{ color: 'var(--bad)' }}>The passwords do not match.</div>}
+          <button className="btn primary" style={{ marginTop: 10 }} disabled={next.length < 8 || next !== again || (st.configured && !current) || save.isPending}>{st.configured ? 'Change password' : 'Set password'}</button>
+        </form>
+        {st.configured && (
+          <>
+            <div className="row">
+              <div className="grow">
+                <div className="title">Signed-in devices</div>
+                <div className="sub wrap" style={{ whiteSpace: 'pre-line' }}>{sessions.data ? sessions.data.map((x) => `${(x.userAgent ?? 'Unknown').replace(/^Mozilla\/5\.0 \(([^)]*)\).*$/, '$1').slice(0, 40)} · ${timeAgo(x.lastUsedAt)}`).join('\n') : '…'}</div>
+              </div>
+              <button className="btn sm" onClick={async () => (await confirm({ title: 'Sign out other devices?', message: 'Every other browser will have to sign in again.', confirm: 'Sign out' })) && logoutAll.mutate()}>Sign out others</button>
+            </div>
+            <div className="row">
+              <div className="grow"><div className="title">Sign out of this browser</div></div>
+              <button className="btn sm" onClick={() => logout.mutate()}><LogOut /> Sign out</button>
+            </div>
+          </>
+        )}
+      </div>
+    </section>
+  );
 }
 
 export default function Settings() {
@@ -60,6 +139,7 @@ export default function Settings() {
   return (
     <>
       <TopBar title="Settings" />
+      <SecuritySection />
 
       <section className="section">
         <div className="section-head"><h2>Appearance</h2></div>

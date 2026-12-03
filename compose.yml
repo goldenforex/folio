@@ -1,0 +1,15 @@
+# docker compose up -d   (then open http://<server>:4300 and sign in with FOLIO_PASSWORD)
+services:
+  folio:
+    build: .
+    image: folio:latest
+    restart: unless-stopped
+    ports:
+      - "4300:4300"
+    environment:
+      FOLIO_PASSWORD: ${FOLIO_PASSWORD:?Set FOLIO_PASSWORD in a .env file next to compose.yml}
+    volumes:
+      - folio-data:/data
+
+volumes:
+  folio-data:

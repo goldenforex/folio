@@ -347,3 +347,11 @@ pre.code { background: var(--surface-2); border: 1px solid var(--border); border
   .input, .select, .textarea { font-size: 16px; }
 }
 .drawer { padding-top: env(safe-area-inset-top); }
+
+/* ------------------------------------------------------------------------- sign in */
+.auth-screen { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px 16px; background: radial-gradient(ellipse at top, var(--accent-soft), transparent 60%), var(--bg); }
+.auth-card { width: min(380px, 100%); background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 28px 22px; box-shadow: var(--shadow); text-align: center; }
+.auth-card h1 { margin: 12px 0 6px; font-size: 24px; }
+.auth-card .label, .auth-card .input { text-align: left; }
+.auth-card img { margin: 0 auto; border-radius: 12px; }
+.auth-error { color: var(--bad); font-size: 14px; margin: 10px 0 0; }

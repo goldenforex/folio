@@ -34,6 +34,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   const data = res.json;
   if (res.status < 200 || res.status >= 300) {
     const e = data?.error ?? {};
+    if (res.status === 401 && (e.code === 'AUTH_REQUIRED' || e.code === 'SETUP_REQUIRED') && !path.startsWith('/auth/')) {
+      window.dispatchEvent(new Event('folio-auth-required'));
+    }
     throw new ApiError(res.status, e.code ?? 'HTTP_' + res.status, e.message ?? `Request failed (${res.status})`, e.diagnostics, e.sourceId);
   }
   return data as T;
@@ -359,6 +362,15 @@ export interface SiteAnalysis {
   search?: { method: 'GET' | 'POST'; url: string; body?: string };
   suggestedRules: any;
   issues: string[];
+}
+
+export interface AuthStatus {
+  configured: boolean;
+  authenticated: boolean;
+  setupAllowed: boolean;
+  local: boolean;
+  networkAccess: boolean;
+  addresses: string[];
 }
 
 export interface StorageInfo {
