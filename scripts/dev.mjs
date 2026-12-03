@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process';
 
 const procs = [
-  spawn('node', ['--disable-warning=ExperimentalWarning', '--import', 'tsx', '--watch', 'packages/server/src/main.ts'], { stdio: 'inherit', env: { ...process.env, FOLIO_DEV: '1' } }),
+  spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--import', 'tsx', '--watch', 'packages/server/src/main.ts'], { stdio: 'inherit', env: { ...process.env, FOLIO_DEV: '1' } }),
   npm(['run', 'dev', '-w', '@folio/web']),
 ];
 

@@ -14,12 +14,15 @@ const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'));
 const win = process.platform === 'win32';
 const fail = (msg) => { console.error(msg); process.exit(1); };
 
+if (process.platform === 'darwin') {
+  fail('Packaging for macOS needs an .app bundle, which this script does not build yet. Use "npm run desktop" there.');
+}
 if (!existsSync(join(root, 'packages', 'web', 'dist', 'index.html'))) {
   fail('The interface is not built. Run "npm run desktop:package" from the repo root (it builds it first).');
 }
 const electronDist = join(root, 'node_modules', 'electron', 'dist');
 if (!existsSync(join(electronDist, win ? 'electron.exe' : 'electron'))) {
-  fail('Electron is not downloaded yet. Run: node node_modules/electron/install.js');
+  fail('Electron is not downloaded yet. Run "npm run desktop:package" from the repo root (it downloads it first).');
 }
 
 const pkg = readJson(join(root, 'package.json'));
@@ -38,7 +41,8 @@ const ignore = [
   /^\/(data|release|docs|coverage|dist-ios)(\/|$)/,
   /^\/(Dockerfile|compose\.yml|\.dockerignore|\.gitignore|package-lock\.json|tsconfig[^/]*\.json|vitest\.config\.ts)$/,
   new RegExp(`^/node_modules/(${devOnly.join('|')})(/|$)`),
-  /^\/node_modules\/@folio\/(desktop|web)(\/|$)/, // workspace links to packages copied below anyway
+  /^\/node_modules\/@folio\/(desktop|web|testsite)(\/|$)/, // copied from packages/, or dev only
+  /^\/packages\/testsite(\/|$)/, // only started with FOLIO_DEV=1
   /^\/packages\/web\/(?!dist(\/|$))/, // the app serves the built interface only
   /^\/packages\/desktop\/(scripts|node_modules)(\/|$)/,
   /^\/packages\/[^/]+\/node_modules(\/|$)/,
@@ -50,7 +54,12 @@ const keep = (src) => {
 };
 
 console.log(`Packaging Folio ${pkg.version} into ${relative(root, out)}`);
-rmSync(out, { recursive: true, force: true });
+try {
+  rmSync(out, { recursive: true, force: true });
+} catch (e) {
+  if (e.code === 'EBUSY' || e.code === 'EPERM') fail(`Could not replace ${relative(root, out)}: close Folio first, then package again.`);
+  throw e;
+}
 
 // 1. Electron itself, renamed to Folio.
 cpSync(electronDist, out, { recursive: true });

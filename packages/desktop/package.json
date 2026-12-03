@@ -5,8 +5,8 @@
   "description": "Folio desktop app: starts the local Folio server and opens it in its own window.",
   "main": "src/main.cjs",
   "scripts": {
-    "start": "electron .",
-    "package": "node scripts/package.mjs"
+    "start": "install-electron && electron .",
+    "package": "install-electron && node scripts/package.mjs"
   },
   "devDependencies": {
     "electron": "^45.6.0",

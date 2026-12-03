@@ -89,7 +89,10 @@ if (host === '0.0.0.0' || host === '::') {
 }
 if (open) openApp(`${base}/`);
 
+let stopping = false;
 const shutdown = async () => {
+  if (stopping) return; // e.g. Ctrl+C and the desktop app disconnecting at the same time
+  stopping = true;
   await app.close();
   await folio.close();
   process.exit(0);
