@@ -1,7 +1,7 @@
 /**
  * Composition root: wires the database, storage, network layer, plugin manager and services
  * together. Platform specifics (SQLite driver, blob storage, HTTP transport, bundled sources)
- * are passed in, so the same core runs in Node (server) and in the iOS app's WebView.
+ * are passed in, keeping the core free of Node-specific code.
  */
 import { Database } from './db/database';
 import { EventBus } from './events';

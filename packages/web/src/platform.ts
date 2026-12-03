@@ -1,7 +1,7 @@
 /**
- * Where the UI's data comes from:
- *  - web (default): the Folio HTTP server, via fetch, Server-Sent Events and /api/image
- *  - ios: the Folio core running inside the app (see @folio/mobile), installed at startup
+ * How the UI talks to the Folio server: fetch for the API, Server-Sent Events for live
+ * updates, /api/image for cached covers. Kept behind one interface so another shell (for
+ * example a desktop wrapper) can provide its own transport.
  */
 export interface PlatformFile {
   body: Uint8Array;
@@ -16,14 +16,14 @@ export interface PlatformResponse {
 }
 
 export interface Platform {
-  kind: 'web' | 'ios';
+  kind: 'web' | 'native';
   request(method: string, path: string, body?: unknown): Promise<PlatformResponse>;
   subscribe(fn: (event: any) => void): () => void;
   /** A URL usable in <img src>, either immediately (web) or once cached locally (ios). */
   imageSrc(url: string, referer?: string | null): string | Promise<string>;
   /** Offer a generated file (export, backup) to the user. */
   saveFile(path: string): Promise<void>;
-  /** Ask for permission to show notifications (native on iOS). */
+  /** Ask for permission to show notifications . */
   requestNotifications?(): Promise<boolean>;
   /** Match the native status bar to a dark (true) or light background. */
   setStatusBarDark?(dark: boolean): void;

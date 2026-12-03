@@ -1,4 +1,4 @@
-/** Typed client for the Folio API (HTTP server on web, in-process core on iOS). */
+/** Typed client for the Folio API (served by the Folio server). */
 import { useEffect, useState } from 'react';
 import { platform } from './platform';
 
@@ -55,7 +55,7 @@ export const qs = (o: Record<string, unknown>) => {
   return s ? `?${s}` : '';
 };
 
-/** Route remote images through the local cache (server proxy on web, on-device store on iOS). */
+/** Route remote images through the local cache (served by the server's image proxy). */
 export function useImage(url?: string | null, referer?: string | null): string | undefined {
   const immediate = !url ? undefined : url.startsWith('data:') ? url : platform().imageSrc(url, referer);
   const [resolved, setResolved] = useState<string | undefined>(typeof immediate === 'string' ? immediate : undefined);
@@ -74,7 +74,7 @@ export function useImage(url?: string | null, referer?: string | null): string |
   return typeof immediate === 'string' ? immediate : resolved;
 }
 
-/** Offer an API-generated file (export, backup): browser download on web, share sheet on iOS. */
+/** Offer an API-generated file (export, backup): downloaded by the browser. */
 export function saveApiFile(path: string): Promise<void> {
   return platform().saveFile(path);
 }

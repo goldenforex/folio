@@ -117,16 +117,6 @@ function Shell() {
 
 async function boot() {
   const root = createRoot(document.getElementById('root')!);
-  if (import.meta.env.VITE_FOLIO_PLATFORM === 'ios') {
-    root.render(<div className="center" style={{ minHeight: '100vh' }}><div className="spinner" /></div>);
-    try {
-      const { installIosPlatform } = await import('./ios');
-      await installIosPlatform();
-    } catch (e) {
-      root.render(<div className="empty"><h3>Folio could not start</h3><p>{String((e as Error)?.message ?? e)}</p></div>);
-      return;
-    }
-  }
   root.render(
     <StrictMode>
       <QueryClientProvider client={queryClient}>

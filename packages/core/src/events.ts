@@ -7,7 +7,7 @@ export type FolioEvent =
   | { type: 'source-changed'; sourceId: string }
   | { type: 'chapter-progress'; chapterId: number; novelId: number };
 
-/** In-process event bus. The server relays it over Server-Sent Events; the iOS app subscribes directly. */
+/** In-process event bus; the server relays it to the web app over Server-Sent Events. */
 export class EventBus {
   private listeners = new Set<(e: FolioEvent) => void>();
   emit(e: FolioEvent): void {

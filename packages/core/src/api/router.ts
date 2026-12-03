@@ -1,6 +1,6 @@
 /**
  * The Folio API as a framework-free router. The HTTP server (packages/server) mounts it under
- * /api; the iOS app calls it in-process. Both therefore share exactly the same routes,
+ * /api; tests and other shells can call it in-process with exactly the same routes,
  * validation and error mapping.
  */
 import type { Folio } from '../app';

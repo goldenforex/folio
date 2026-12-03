@@ -183,7 +183,7 @@ export const MIGRATIONS: string[] = [
     added_at TEXT NOT NULL
   );
   `,
-  /* 2: binary data moves to a key/value blob store (files on iOS, this table elsewhere) */ `
+  /* 2: binary data moves to a key/value blob store  */ `
   CREATE TABLE blobs (
     ns TEXT NOT NULL,
     key TEXT NOT NULL,

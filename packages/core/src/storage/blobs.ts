@@ -1,7 +1,6 @@
 /**
  * Key/value store for binary data: chapter text ('content'), cached pages ('http') and
- * images ('image'). The default implementation keeps them in the SQLite `blobs` table; the
- * iOS app stores them as files.
+ * images ('image'). The default implementation keeps them in the SQLite `blobs` table.
  */
 import { Database } from '../db/database';
 

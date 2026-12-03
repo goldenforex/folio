@@ -1,7 +1,6 @@
 /**
  * SQLite database layer over a pluggable synchronous driver:
  *   - node-sqlite.ts: Node's built-in node:sqlite (server, desktop, tests)
- *   - sqljs.ts:       SQLite compiled to WebAssembly (the iOS app's WebView)
  * Schema changes are applied through numbered migrations tracked in PRAGMA user_version.
  */
 import { MIGRATIONS } from './migrations';
@@ -20,7 +19,7 @@ export interface DatabaseDriver {
   prepare(sql: string): DriverStatement;
   exec(sql: string): void;
   close(): void;
-  /** Called after every write; drivers that persist by snapshot use it to schedule a save. */
+  /** Called after every write (lets snapshot-based drivers schedule a save). */
   onWrite?(): void;
 }
 

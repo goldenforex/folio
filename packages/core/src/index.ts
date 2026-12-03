@@ -1,10 +1,9 @@
 /**
  * @folio/core: database, network layer and application services, platform-neutral.
- * Node entry point (server, tests): '@folio/core/node'. iOS app: '@folio/mobile'.
+ * Node entry point (server, tests): '@folio/core/node'.
  */
 export { createFolioCore, type Folio, type FolioPlatform } from './app';
 export { Database, type DatabaseDriver, type DriverStatement } from './db/database';
-export { SqlJsDriver } from './db/sqljs';
 export { DbBlobStore, MemoryBlobStore, type BlobStore, type BlobNamespace } from './storage/blobs';
 export { EventBus, type FolioEvent } from './events';
 export { Fetcher, FetchError, type NetworkSettings } from './net/fetcher';

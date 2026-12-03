@@ -1,7 +1,6 @@
 /**
  * One HTTP exchange, implemented per platform:
  *   - node-transport.ts: undici with an SSRF-checked, pinned DNS lookup (server, tests)
- *   - the iOS app: Capacitor's native HTTP (URLSession)
  * Transports never follow redirects; the Fetcher does, re-validating every hop.
  */
 export interface TransportRequest {

@@ -1,5 +1,5 @@
 /**
- * Browser/WebView HTML backend (the iOS app): the platform's own DOMParser, which implements
+ * Browser HTML backend: the platform's own DOMParser, which implements
  * the same WHATWG parsing algorithm plus CSS selectors and XPath. Documents created this way
  * are inert: scripts do not run and images, styles and frames are not loaded.
  */

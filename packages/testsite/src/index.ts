@@ -25,7 +25,7 @@ export function startTestSite(port = 4100, host = '127.0.0.1'): Promise<RunningT
       const addr = server.address() as AddressInfo;
       // links use the address the client used, so phones on the LAN get working URLs
       const origin = req.headers.host && /^[\w.\-\[\]:]+$/.test(req.headers.host) ? `http://${req.headers.host}` : `http://${host}:${addr.port}`;
-      // CORS lets the iOS build be tested in a desktop browser (on iOS, native HTTP has no CORS)
+      // CORS lets browser-based clients use the test site directly
       const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Expose-Headers': '*' };
       if (req.method === 'OPTIONS') {
         res.writeHead(204, { ...cors, 'Access-Control-Max-Age': '600' });

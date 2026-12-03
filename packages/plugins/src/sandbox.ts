@@ -13,7 +13,7 @@ import { SourceError } from './types';
 
 let modulePromise: Promise<QuickJSWASMModule> | undefined;
 function quickjs(): Promise<QuickJSWASMModule> {
-  // only the synchronous release build is used (keeps the iOS bundle small)
+  // only the synchronous release build is needed
   modulePromise ??= newQuickJSWASMModuleFromVariant(RELEASE_SYNC);
   return modulePromise;
 }

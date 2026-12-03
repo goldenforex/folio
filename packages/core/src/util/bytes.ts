@@ -1,6 +1,6 @@
 /**
  * Platform-neutral byte helpers (no Node built-ins), so the core runs in Node and in a
- * browser/WebView (the iOS app).
+ * browser.
  */
 import { gzipSync as fgzip, gunzipSync as fgunzip, deflateSync, inflateSync, strToU8, strFromU8 } from 'fflate';
 

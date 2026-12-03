@@ -350,7 +350,7 @@ export function handle(method: string, rawUrl: string, body: string, origin: str
     return { status: 200, type: 'application/json', body: JSON.stringify({ slug, extra: state.extra[slug] }) };
   }
   // The bundled test-site source definitions, rewritten to the address this request came in on
-  // (lets the iOS app install them as a repository from a simulator or a phone on the LAN).
+  // (lets any Folio install them as a repository, including one reached over the LAN).
   const repo = /^\/folio-sources\/([\w.-]+\.(?:json|ya?ml))$/.exec(p);
   if (repo) {
     const dir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'sources');

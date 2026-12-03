@@ -1,23 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startTestSite, type RunningTestSite } from '@folio/testsite';
-import initSqlJs from 'sql.js';
-import { createFolio, createFolioCore, directoryRepository, MemoryBlobStore, SqlJsDriver, Database, NodeTransport, type Folio } from '../src/node';
+import { createFolio, type Folio } from '../src/node';
 
-const SQL = process.env.FOLIO_TEST_DRIVER === 'sqljs' ? await initSqlJs() : null;
-
-/**
- * A Folio instance for tests. FOLIO_TEST_DRIVER=sqljs runs the same suite on the WebAssembly
- * SQLite driver and an in-memory blob store, i.e. the storage stack of the iOS app.
- */
 export function makeFolio(opts: { background?: boolean } = {}): Folio {
-  if (SQL) {
-    const db = new Database(new SqlJsDriver(new SQL.Database()));
-    return createFolioCore({ db, blobs: new MemoryBlobStore(), transport: (a) => new NodeTransport(a), bundled: directoryRepository(SOURCES_DIR), background: opts.background });
-  }
   return createFolio({ dbPath: ':memory:', sourcesDir: SOURCES_DIR, background: opts.background });
 }
-
 
 export const SOURCES_DIR = join(__dirname, '..', '..', '..', 'sources');
 
