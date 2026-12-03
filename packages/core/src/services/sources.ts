@@ -552,8 +552,9 @@ export class SourceManager {
         continue; // an unreachable repository does not hide the others
       }
       for (const e of index.sources) {
-        const installed = this.db.get<any>('SELECT version FROM sources WHERE id = ?', e.id);
-        out.push({ ...e, repository: repo.url, installedVersion: installed?.version ?? null, updateAvailable: !!installed && compareVersions(e.version, installed.version) > 0 });
+        const installed = this.db.get<any>('SELECT version, origin FROM sources WHERE id = ?', e.id);
+        // sources the user saved themselves (pasted or edited) are never replaced by "update all"
+        out.push({ ...e, repository: repo.url, installedVersion: installed?.version ?? null, updateAvailable: !!installed && installed.origin !== 'custom' && compareVersions(e.version, installed.version) > 0 });
       }
     }
     return out;

@@ -178,6 +178,29 @@ function Repositories() {
   );
 }
 
+interface SourceTemplateInfo {
+  id: string;
+  name: string;
+  description: string;
+  params: Record<string, unknown>;
+}
+
+/** A minimal definition that extends a template: only the site details need filling in. */
+export function templateStarter(t: SourceTemplateInfo): string {
+  const params = Object.entries(t.params);
+  return [
+    'schema: folio-source/1',
+    'id: my.site            # unique, lowercase, e.g. com.example',
+    'name: My Site',
+    'baseUrl: https://example.com',
+    'lang: en',
+    'version: 1.0.0',
+    `extends: ${t.id}`,
+    ...(params.length ? ['# Template settings (defaults shown). Change only what differs on this site:', 'params:', ...params.map(([k, v]) => `  ${k}: ${JSON.stringify(v)}`)] : []),
+    '',
+  ].join('\n');
+}
+
 function AddSourceSheet({ onClose }: { onClose: () => void }) {
   const nav = useNavigate();
   const qc = useQueryClient();
@@ -186,6 +209,14 @@ function AddSourceSheet({ onClose }: { onClose: () => void }) {
   const [text, setText] = useState('');
   const [errors, setErrors] = useState<string[]>([]);
   const file = useRef<HTMLInputElement>(null);
+  const templates = useQuery({ queryKey: ['source-templates'], queryFn: () => api.get<SourceTemplateInfo[]>('/sources/templates'), staleTime: Infinity });
+  const applyTemplate = async (id: string) => {
+    const t = templates.data?.find((x) => x.id === id);
+    if (!t) return;
+    if (text.trim() && !(await confirm({ title: 'Replace the text?', message: 'The definition box will be replaced with a starter for this site template.', confirm: 'Replace' }))) return;
+    setText(templateStarter(t));
+    setErrors([]);
+  };
   const check = useMutation({
     mutationFn: () => api.post<{ errors: string[]; manifest?: { name: string; id: string } }>('/sources/check', { text }),
     onSuccess: (r) => setErrors(r.errors.length ? r.errors : []),
@@ -208,6 +239,16 @@ function AddSourceSheet({ onClose }: { onClose: () => void }) {
       <p className="muted small" style={{ marginTop: 0 }}>
         Paste a source definition in JSON or YAML, or load it from a file. Definitions are validated before installation; scripts run in a sandbox without network or file access.
       </p>
+      {!!templates.data?.length && (
+        <div className="field">
+          <label className="label">Start from a site template</label>
+          <select className="select" value="" onChange={(e) => applyTemplate(e.target.value)}>
+            <option value="">Choose the theme the site uses…</option>
+            {templates.data.map((t) => <option key={t.id} value={t.id}>{t.name}: {t.description}</option>)}
+          </select>
+          <div className="hint">Many novel sites run on a common theme. Pick it, then fill in the site's name and address. See docs/PLUGIN_GUIDE.md for details.</div>
+        </div>
+      )}
       <textarea className="textarea" rows={14} value={text} onChange={(e) => (setText(e.target.value), setErrors([]))} placeholder={'schema: folio-source/1\nid: my.source\nname: My Source\nbaseUrl: https://example.com\nlang: en\nversion: 1.0.0\n…'} spellCheck={false} />
       <input ref={file} type="file" accept=".json,.yaml,.yml,.txt" hidden onChange={async (e) => { const f = e.target.files?.[0]; if (f) setText(await f.text()); }} />
       {errors.length > 0 && (

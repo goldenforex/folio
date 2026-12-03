@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Compass, FlaskConical, Trash2, XCircle } from 'lucide-react';
+import { CheckCircle2, Compass, Download, FlaskConical, RotateCcw, Save, Trash2, XCircle } from 'lucide-react';
 import { api, type LogEntry, type Source, type TestStep } from '../api';
 import { DiagnosticsView, ErrorBox, Spinner, Switch, TopBar, useConfirm, useErrorToast, useToast } from '../components/ui';
 import { timeAgo } from '../hooks';
@@ -187,7 +187,84 @@ export default function SourceDetail() {
         </>
       )}
 
-      {tab === 'definition' && s.definition && <pre className="code">{s.definition}</pre>}
+      {tab === 'definition' && s.definition && <DefinitionEditor source={s} onSaved={invalidate} />}
     </>
+  );
+}
+
+/** Edit a declarative source in place: validate, save (re-installs it), download a copy. */
+function DefinitionEditor({ source, onSaved }: { source: Source; onSaved: () => void }) {
+  const nav = useNavigate();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const original = source.definition ?? '';
+  const [text, setText] = useState(original);
+  const [errors, setErrors] = useState<string[]>([]);
+  const [valid, setValid] = useState<string | null>(null);
+  const dirty = text !== original;
+  const check = useMutation({
+    mutationFn: () => api.post<{ errors: string[]; manifest?: { name: string; id: string; version: string } }>('/sources/check', { text }),
+    onSuccess: (r) => {
+      setErrors(r.errors);
+      setValid(r.errors.length ? null : `Valid: ${r.manifest?.name} (${r.manifest?.id})`);
+    },
+  });
+  const save = useMutation({
+    mutationFn: () => api.post<Source>('/sources', { text, allowDowngrade: true }),
+    onSuccess: (s) => {
+      toast(`Saved ${s.name} v${s.version}`, 'success');
+      onSaved();
+      if (s.id !== source.id) nav(`/extensions/${encodeURIComponent(s.id)}`, { replace: true });
+    },
+    onError: (e: any) => setErrors(String(e.message).replace(/^Invalid source definition:\n- /, '').split('\n- ').filter(Boolean)),
+  });
+  const onSave = async () => {
+    const r = await check.mutateAsync();
+    if (r.errors.length) return;
+    if (r.manifest && r.manifest.id !== source.id && !(await confirm({ title: 'Save as a new source?', message: `The id changed to "${r.manifest.id}", so this is installed as a separate source. "${source.id}" stays installed.`, confirm: 'Save as new' }))) return;
+    if (source.origin !== 'custom' && r.manifest?.id === source.id && !(await confirm({ title: 'Edit an installed source?', message: 'Saving makes this your own copy: automatic repository updates will no longer replace it. Reinstall it from Extensions › Browse to go back to the repository version.', confirm: 'Save' }))) return;
+    save.mutate();
+  };
+  const download = () => {
+    const blob = new Blob([text], { type: 'text/plain' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${source.id}.${text.trim().startsWith('{') ? 'json' : 'yaml'}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  return (
+    <div className="stack">
+      <p className="small muted" style={{ margin: 0 }}>
+        Edit the definition and save to apply it straight away. Run the test on the Overview tab afterwards. The format is described in docs/PLUGIN_GUIDE.md.
+      </p>
+      <textarea
+        className="textarea"
+        style={{ minHeight: '55vh' }}
+        value={text}
+        spellCheck={false}
+        onChange={(e) => (setText(e.target.value), setErrors([]), setValid(null))}
+        onKeyDown={(e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key === 's') (e.preventDefault(), onSave());
+          if (e.key === 'Tab' && !e.shiftKey) {
+            e.preventDefault();
+            const el = e.currentTarget;
+            const { selectionStart: a, selectionEnd: b } = el;
+            setText(text.slice(0, a) + '  ' + text.slice(b));
+            requestAnimationFrame(() => el.setSelectionRange(a + 2, a + 2));
+          }
+        }}
+        aria-label="Source definition"
+      />
+      {errors.length > 0 && <ErrorBox error={{ code: 'INVALID_DEFINITION', message: errors.join('\n') }} />}
+      {valid && <p className="small" style={{ color: 'var(--good)', margin: 0 }}>{valid}</p>}
+      <div className="inline">
+        <button className="btn" onClick={download}><Download /> Download</button>
+        <button className="btn" onClick={() => (setText(original), setErrors([]), setValid(null))} disabled={!dirty}><RotateCcw /> Revert</button>
+        <span className="spacer" />
+        <button className="btn" onClick={() => check.mutate()} disabled={check.isPending}>Validate</button>
+        <button className="btn primary" onClick={onSave} disabled={!dirty || save.isPending || check.isPending}>{save.isPending ? <Spinner /> : <Save />} Save</button>
+      </div>
+    </div>
   );
 }

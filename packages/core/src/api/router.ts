@@ -7,6 +7,7 @@ import type { Folio } from '../app';
 import { SourceCallError } from '../services/sources';
 import { FetchError } from '../net/errors';
 import { utf8 } from '../util/bytes';
+import { TEMPLATES } from '@folio/plugins';
 
 export interface ApiRequest {
   method: string;
@@ -85,6 +86,9 @@ export function createApiRouter(folio: Folio) {
 
   /* sources */
   add('GET', '/sources', () => sources.list());
+  add('GET', '/sources/templates', () =>
+    Object.entries(TEMPLATES).filter(([key, t]) => key === t.id).map(([, t]) => ({ id: t.id, name: t.name, description: t.description, params: t.params }))
+  );
   add('POST', '/sources/check', (c) => sources.check(str(c.body?.text, 'text', 512 * 1024)));
   add('POST', '/sources/update-all', () => sources.updateAll());
   add('POST', '/sources', (c) => sources.install(str(c.body?.text, 'text', 512 * 1024), c.body?.origin === 'discovery' ? 'discovery' : 'custom', { allowDowngrade: !!c.body?.allowDowngrade }));
