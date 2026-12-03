@@ -10,7 +10,25 @@ import { NovelService, type NovelDTO, type ChapterDTO } from './novels';
 import { ImageService } from './images';
 import { sha1Hex, utf8 } from '../util/bytes';
 
-export type ExportFormat = 'epub' | 'txt' | 'html' | 'json';
+export type ExportFormat = 'epub' | 'txt' | 'html' | 'json' | ConvertedFormat;
+
+/** Formats produced by converting the EPUB with an external tool (Calibre's ebook-convert). */
+export type ConvertedFormat = 'azw3' | 'mobi' | 'pdf' | 'docx' | 'fb2' | 'rtf';
+export const CONVERTED_FORMATS: Record<ConvertedFormat, { label: string; contentType: string }> = {
+  azw3: { label: 'Kindle (AZW3)', contentType: 'application/vnd.amazon.ebook' },
+  mobi: { label: 'Kindle (MOBI)', contentType: 'application/x-mobipocket-ebook' },
+  pdf: { label: 'PDF', contentType: 'application/pdf' },
+  docx: { label: 'Word (DOCX)', contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+  fb2: { label: 'FictionBook (FB2)', contentType: 'application/x-fictionbook+xml' },
+  rtf: { label: 'Rich Text (RTF)', contentType: 'application/rtf' },
+};
+
+/** Converts an EPUB into another format. Provided by the platform (see @folio/core/node). */
+export interface EbookConverter {
+  /** Whether the converter can run right now (e.g. ebook-convert is installed). */
+  available(): Promise<boolean>;
+  convert(epub: Uint8Array, format: ConvertedFormat, meta: { title: string; author: string | null }): Promise<Uint8Array>;
+}
 
 export interface ExportResult {
   filename: string;
@@ -55,7 +73,27 @@ function safeFilename(s: string): string {
 const CSS = `body{font-family:serif;line-height:1.6;margin:0 5%}h1,h2,h3{font-family:sans-serif;line-height:1.25}h1.chapter{font-size:1.4em;margin:1.5em 0 1em}p{margin:0 0 .9em;text-indent:0}hr{border:0;text-align:center;margin:1.5em 0}hr:after{content:"* * *"}blockquote{margin:1em 2em;font-style:italic}.illustration{text-align:center;color:#777}.title-page{text-align:center;margin-top:20%}.title-page .author{font-size:1.2em}.meta{font-size:.9em;color:#555}`;
 
 export class ExportService {
-  constructor(private readonly db: Database, private readonly novels: NovelService, private readonly content: ContentService, private readonly images: ImageService) {}
+  constructor(
+    private readonly db: Database,
+    private readonly novels: NovelService,
+    private readonly content: ContentService,
+    private readonly images: ImageService,
+    private readonly converter: EbookConverter | null = null
+  ) {}
+
+  /** Every format this installation can export, with a label for menus. */
+  async formats(): Promise<Array<{ id: ExportFormat; label: string }>> {
+    const base: Array<{ id: ExportFormat; label: string }> = [
+      { id: 'epub', label: 'EPUB' },
+      { id: 'txt', label: 'Plain text' },
+      { id: 'html', label: 'Single HTML page' },
+      { id: 'json', label: 'Metadata (JSON)' },
+    ];
+    if (this.converter && (await this.converter.available().catch(() => false))) {
+      for (const [id, f] of Object.entries(CONVERTED_FORMATS)) base.push({ id: id as ConvertedFormat, label: f.label });
+    }
+    return base;
+  }
 
   private async collect(novelId: number, chapterIds?: number[], fetchMissing = false): Promise<{ novel: NovelDTO; items: Array<{ ch: ChapterDTO; html: string; title: string }>; missing: number }> {
     const novel = this.novels.require(novelId);
@@ -104,7 +142,15 @@ export class ExportService {
 <nav><h2>Contents</h2><ol>${toc}</ol></nav>${chapters}</body></html>`;
       return { filename: `${base}.html`, contentType: 'text/html; charset=utf-8', body: utf8(doc), included: items.length, missing };
     }
-    return { filename: `${base}.epub`, contentType: 'application/epub+zip', body: await this.epub(novel, items), included: items.length, missing };
+    const epub = await this.epub(novel, items);
+    if (format === 'epub') return { filename: `${base}.epub`, contentType: 'application/epub+zip', body: epub, included: items.length, missing };
+    const target = CONVERTED_FORMATS[format];
+    if (!target) throw Object.assign(new Error(`Unknown export format "${format}".`), { status: 400 });
+    if (!this.converter || !(await this.converter.available().catch(() => false))) {
+      throw Object.assign(new Error(`Exporting as ${target.label} needs Calibre's ebook-convert (https://calibre-ebook.com). Install Calibre, restart Folio and try again, or export as EPUB.`), { status: 400 });
+    }
+    const body = await this.converter.convert(epub, format, { title: novel.title, author: novel.author });
+    return { filename: `${base}.${format}`, contentType: target.contentType, body, included: items.length, missing };
   }
 
   private async epub(novel: NovelDTO, items: Array<{ ch: ChapterDTO; html: string; title: string }>): Promise<Uint8Array> {

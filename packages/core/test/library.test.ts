@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { unzipSync, strFromU8 } from 'fflate';
 import { deflateRawSync } from 'node:zlib';
-import { openNodeDatabase, NodeSqliteDriver, Database, DbBlobStore, ContentService } from '../src/node';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openNodeDatabase, NodeSqliteDriver, Database, DbBlobStore, ContentService, CalibreConverter } from '../src/node';
 import { MIGRATIONS } from '../src/db/migrations';
 import { makeFolio, setup, type Env } from './helpers';
 
@@ -249,6 +252,29 @@ describe('export', () => {
     const meta = JSON.parse(Buffer.from((await env.folio.exporter.export(winterId, 'json')).body).toString());
     expect(meta.novel.title).toBe('Winter Lessons');
     await expect(env.folio.exporter.export(lanternId, 'epub', { chapterIds: [env.folio.novels.chapters(lanternId)[30].id] })).rejects.toThrow(/stored locally/);
+  });
+
+  it('converts the EPUB with Calibre when it is installed, and explains when it is not', async () => {
+    const ex = env.folio.exporter as any;
+    const saved = ex.converter;
+    const dir = mkdtempSync(join(tmpdir(), 'folio-fake-calibre-'));
+    try {
+      if (process.platform !== 'win32') {
+        const script = join(dir, 'ebook-convert');
+        writeFileSync(script, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo calibre; exit 0; fi\nprintf "CONVERTED:%s|" "$4" > "$2"; cat "$1" >> "$2"\n', { mode: 0o755 });
+        ex.converter = new CalibreConverter({ command: script });
+        expect((await ex.formats()).map((f: any) => f.id)).toContain('azw3');
+        const r = await ex.export(winterId, 'azw3');
+        expect(r.filename).toBe('Winter Lessons.azw3');
+        expect(Buffer.from(r.body).toString('latin1')).toMatch(/^CONVERTED:Winter Lessons\|PK/);
+      }
+      ex.converter = { available: async () => false, convert: async () => new Uint8Array() };
+      expect((await ex.formats()).map((f: any) => f.id)).toEqual(['epub', 'txt', 'html', 'json']);
+      await expect(ex.export(winterId, 'pdf')).rejects.toThrow(/needs Calibre/);
+    } finally {
+      ex.converter = saved;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

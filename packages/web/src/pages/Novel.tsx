@@ -27,6 +27,7 @@ export default function NovelPage() {
   const [filter, setFilter] = useState<Filter>('all');
   const [desc, setDesc] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  const formats = useQuery({ queryKey: ['export-formats'], queryFn: () => api.get<Array<{ id: string; label: string }>>('/export/formats'), staleTime: 10 * 60_000 });
   const [menu, setMenu] = useState<null | 'more' | 'download' | 'export' | 'categories' | { chapter: Chapter }>(null);
   const [limit, setLimit] = useState(200);
   const [refreshErrors, setRefreshErrors] = useState<Array<{ operation: string; code: string; message: string; diagnostics?: any }>>([]);
@@ -335,11 +336,24 @@ export default function NovelPage() {
           <p className="muted small" style={{ marginTop: 0 }}>
             Exports include the {novel.counts.downloaded || 'stored'} chapters saved on this device, with titles, paragraph formatting and metadata. Export only content you are authorised to reproduce.
           </p>
-          {(['epub', 'txt', 'html', 'json'] as const).map((f) => (
-            <button key={f} className="menu-item" onClick={() => (download(`/novels/${id}/export?format=${f}`), setMenu(null))}>
-              <FileDown /> {f === 'epub' ? 'EPUB e-book' : f === 'txt' ? 'Plain text (.txt)' : f === 'html' ? 'Single HTML page' : 'Metadata (.json)'}
+          {(formats.data ?? [{ id: 'epub', label: 'EPUB' }]).map((f) => (
+            <button
+              key={f.id}
+              className="menu-item"
+              onClick={async () => {
+                setMenu(null);
+                toast(`Preparing ${f.label}…`);
+                try {
+                  await download(`/novels/${id}/export?format=${f.id}`);
+                } catch (e) {
+                  onError(e);
+                }
+              }}
+            >
+              <FileDown /> {f.label} <span className="faint small">.{f.id}</span>
             </button>
           ))}
+          {formats.data && !formats.data.some((f) => f.id === 'pdf') && <p className="hint">Install Calibre on the computer running Folio to also export Kindle, PDF and Word files.</p>}
         </Sheet>
       )}
 

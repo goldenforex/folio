@@ -18,7 +18,7 @@ import { DownloadService } from './services/downloads';
 import { UpdateService } from './services/updates';
 import { DiscoveryService } from './services/discovery';
 import { ImageService } from './services/images';
-import { ExportService } from './services/export';
+import { ExportService, type EbookConverter } from './services/export';
 import { BackupService } from './services/backup';
 
 export interface FolioPlatform {
@@ -29,6 +29,8 @@ export interface FolioPlatform {
   bundled?: BundledRepository | null;
   /** Start background workers (downloads, scheduled updates). Default true. */
   background?: boolean;
+  /** Converts EPUB exports to other formats (optional). */
+  converter?: EbookConverter | null;
   /** Extra cleanup (e.g. flushing a database snapshot). */
   onClose?: () => Promise<void> | void;
 }
@@ -61,7 +63,7 @@ export function createFolioCore(p: FolioPlatform) {
   const updates = new UpdateService(db, novels, sources, downloads, settings, events);
   const discovery = new DiscoveryService(db, fetcher, sources);
   const images = new ImageService(db, fetcher, blobs);
-  const exporter = new ExportService(db, novels, content, images);
+  const exporter = new ExportService(db, novels, content, images, p.converter ?? null);
   const backup = new BackupService(db, settings, sources);
 
   if (p.background !== false) {

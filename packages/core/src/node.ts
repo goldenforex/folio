@@ -9,6 +9,7 @@ import { openNodeDatabase } from './db/node-sqlite';
 import { DbBlobStore } from './storage/blobs';
 import { NodeTransport } from './net/node-transport';
 import { createFolioCore, type Folio } from './app';
+import { CalibreConverter } from './calibre';
 import type { BundledRepository } from './services/sources';
 
 export interface FolioOptions {
@@ -41,9 +42,11 @@ export function createFolio(opts: FolioOptions = {}): Folio {
     transport: (allowed) => new NodeTransport(allowed),
     bundled: opts.sourcesDir ? directoryRepository(opts.sourcesDir) : null,
     background: opts.background,
+    converter: new CalibreConverter(),
   });
 }
 
 export * from './index';
 export { openNodeDatabase, NodeSqliteDriver } from './db/node-sqlite';
 export { NodeTransport } from './net/node-transport';
+export { CalibreConverter } from './calibre';

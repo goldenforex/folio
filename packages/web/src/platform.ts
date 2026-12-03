@@ -81,12 +81,22 @@ const web: Platform = {
     return (await Notification.requestPermission()) === 'granted';
   },
   async saveFile(path) {
+    // Fetch first so errors (e.g. "no chapters downloaded") can be shown instead of a raw error page.
+    const res = await fetch(`/api${path}`);
+    if (!res.ok) {
+      const json = await res.json().catch(() => null);
+      throw Object.assign(new Error(json?.error?.message ?? `Download failed (${res.status})`), { code: json?.error?.code, status: res.status });
+    }
+    const name = /filename\*=UTF-8''([^;]+)/i.exec(res.headers.get('content-disposition') ?? '')?.[1];
+    const fallback = /filename="([^"]+)"/i.exec(res.headers.get('content-disposition') ?? '')?.[1];
+    const url = URL.createObjectURL(await res.blob());
     const a = document.createElement('a');
-    a.href = `/api${path}`;
-    a.rel = 'noopener';
+    a.href = url;
+    a.download = name ? decodeURIComponent(name) : fallback ?? 'download';
     document.body.appendChild(a);
     a.click();
     a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
   },
 };
 

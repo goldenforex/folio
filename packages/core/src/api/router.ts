@@ -8,6 +8,7 @@ import { SourceCallError } from '../services/sources';
 import { FetchError } from '../net/errors';
 import { utf8 } from '../util/bytes';
 import { TEMPLATES } from '@folio/plugins';
+import { CONVERTED_FORMATS } from '../services/export';
 
 export interface ApiRequest {
   method: string;
@@ -158,9 +159,11 @@ export function createApiRouter(folio: Folio) {
     if (b.updateEnabled !== undefined) library.setUpdateEnabled(id, !!b.updateEnabled);
     return novels.require(id);
   });
+  add('GET', '/export/formats', () => exporter.formats());
   add('GET', '/novels/:id/export', async (c) => {
     const format = c.query.format ?? 'epub';
-    if (!['epub', 'txt', 'html', 'json'].includes(format)) throw bad('format must be epub, txt, html or json');
+    const formats = await exporter.formats();
+    if (!formats.some((f) => f.id === format) && !(format in CONVERTED_FORMATS)) throw bad(`format must be one of ${formats.map((f) => f.id).join(', ')}`);
     const r = await exporter.export(int(c.params.id, 'id'), format as any, { fetchMissing: c.query.fetchMissing === '1', chapterIds: c.query.chapters ? c.query.chapters.split(',').map(Number) : undefined });
     return file({ body: r.body, contentType: r.contentType, filename: r.filename, headers: { 'X-Folio-Included': String(r.included), 'X-Folio-Missing': String(r.missing) } });
   });
