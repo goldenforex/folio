@@ -3,8 +3,17 @@ import { spawn } from 'node:child_process';
 
 const procs = [
   spawn('node', ['--disable-warning=ExperimentalWarning', '--import', 'tsx', '--watch', 'packages/server/src/main.ts'], { stdio: 'inherit', env: { ...process.env, FOLIO_DEV: '1' } }),
-  spawn('npm', ['run', 'dev', '-w', '@folio/web'], { stdio: 'inherit' }),
+  npm(['run', 'dev', '-w', '@folio/web']),
 ];
+
+// On Windows npm is npm.cmd, which spawn() cannot start without a shell. Under `npm run`,
+// npm_execpath points at npm's own script, so run that with this Node on every platform.
+function npm(args) {
+  const npmCli = process.env.npm_execpath;
+  return npmCli
+    ? spawn(process.execPath, [npmCli, ...args], { stdio: 'inherit' })
+    : spawn('npm', args, { stdio: 'inherit', shell: process.platform === 'win32' });
+}
 const stop = () => procs.forEach((p) => p.kill('SIGTERM'));
 process.on('SIGINT', stop);
 process.on('SIGTERM', stop);
