@@ -2,7 +2,7 @@
 
 ```
  ┌────────────┐  HTTP/JSON + SSE   ┌──────────────────────────── @folio/server ─┐
- │  @folio/web │ ─────────────────▶ │ routes · Host/Origin checks · image proxy  │
+ │  @folio/web │ ─────────────────▶ │ routes · login · Host/Origin checks · proxy│
  └────────────┘                     └───────────────┬────────────────────────────┘
                                                     │ createFolio()
  ┌──────────────────────────────── @folio/core ─────▼───────────────────────────────┐
@@ -84,10 +84,18 @@ interface SourceContext { fetch; page; engine; settings; log; signal }
 
 - `DeclarativeSource` turns a JSON or YAML definition into a plugin. Every field goes through
   the engine, so the automatic fallbacks still apply when a rule breaks.
-- `ScriptSandbox` runs optional hooks (`parseSearch`, `parseNovel`, `parseChapterList`,
-  `parseChapter`, `chapterListUrl`) in QuickJS with a memory cap (32 MB), a CPU deadline (2 s
-  per call), and no network, file system or timers. The script queries the host's DOM through a
-  JSON bridge (`select`, `xpath`, `value`, `jsonLd`, `embedded`…).
+- `ScriptSandbox` runs optional hooks in QuickJS with a memory cap (32 MB), a CPU deadline per
+  execution slice, and no file system, timers or direct network. Parse hooks (`parseSearch`,
+  `parseListing`, `parseNovel`, `parseChapterList`, `parseChapter`, `chapterListUrl`) receive a
+  page the host already fetched. Crawler hooks (`search`, `listing`, `genre`, `getNovel`,
+  `getChapterList`, `getChapter`) may request more pages with `fetchText`, `fetchJson` and
+  `fetchDoc`; those calls go through the plugin's `SourceContext`, so the SSRF guard, robots.txt,
+  rate limits, the cache and the plugin's host allowlist all apply. Scripts query documents
+  through a handle-based bridge (`select`, `xpath`, `value`, `jsonLd`, `embedded`…).
+- Definitions can `extends` a site-theme template (`templates.ts`: Madara, NovelFull, NovelMTL,
+  NovelPub, FreeWebNovel, MangaStream, WordPress categories, Blogger) and set `params`; the
+  template's rules and script are merged with the definition's own. The templates port the
+  crawling approach of lightnovel-crawler (see NOTICE).
 - `AutoSource` (built in) reads any pasted URL using automatic extraction only.
 - Trusted first-party TypeScript plugins can be registered with
   `SourceManager.registerBuiltin()`.
@@ -106,7 +114,7 @@ interface SourceContext { fetch; page; engine; settings; log; signal }
 | `services/downloads.ts` | Persistent queue, one job per source at a time, retries with backoff, cancellation, no duplicates (cached chapters are promoted without refetching) |
 | `services/updates.ts` | Scheduler, per-source grouping and intervals, updates feed, notifications, auto-download |
 | `services/discovery.ts` | URL analysis, rule preview, definition builder, multi-source search grouped by work |
-| `services/export.ts` | EPUB 3 (+NCX), TXT, HTML, metadata JSON |
+| `services/export.ts` | EPUB 3 (+NCX), TXT, HTML, metadata JSON; other formats through an injected `EbookConverter` (Calibre's `ebook-convert` in `calibre.ts`) |
 | `services/backup.ts` | gzip JSON backup and idempotent merge-restore |
 
 ### Database schema
@@ -115,47 +123,60 @@ interface SourceContext { fetch; page; engine; settings; log; signal }
 `novel_categories`, `chapters` (unique novel+url, position, read state, progress, anchor,
 `removed` flag), `chapter_content` (deflate-compressed HTML, kind download or cache),
 `bookmarks`, `history`, `downloads`, `updates`, `settings`, `http_cache`, `images`,
-`extraction_logs`, `repositories`. Foreign keys cascade from novels to chapters to content.
+`extraction_logs`, `repositories`, `blobs`, `auth` (owner password hash) and `sessions`
+(SHA-256 of session tokens). Foreign keys cascade from novels to chapters to content.
 Novels are not deleted when their source is uninstalled, so downloads stay readable offline.
 
 ## 4. Server (`packages/server`)
 
 REST endpoints under `/api` (the shared router in `packages/core/src/api/router.ts`), Server-Sent Events at `/api/events` for
 downloads, update progress and library changes, an image proxy with a sandbox CSP, and file
-responses for exports and backups. Local-only hardening: binds to 127.0.0.1, rejects foreign
-`Host` headers (DNS rebinding), cross-origin writes, and non-JSON bodies on mutating routes
-(CSRF).
+responses for exports and backups.
 
-## 5. Platforms
+Access (`auth.ts`): one owner password, stored as a scrypt hash. Signing in sets a random
+256-bit session token in an HttpOnly, SameSite=Lax cookie (30 days, sliding); only its SHA-256
+is stored. Failed logins are throttled per address. Until a password exists, the API only
+answers requests made on the computer itself (loopback address, local `Host`, no proxy
+headers), which also blocks DNS rebinding; the first password can only be set from there, or
+with `npm run password` / `FOLIO_PASSWORD`. With a password, any Host is accepted and every
+request needs a session. Mutating requests must be same-origin JSON (CSRF).
 
-The core is platform-neutral (no Node built-ins). `createFolioCore(platform)` takes:
+## 5. Platform layer
 
-| Platform piece | Node (`@folio/core/node`) | iOS (`@folio/mobile`) |
-| --- | --- | --- |
-| `DatabaseDriver` | `node:sqlite` | sql.js (SQLite in WebAssembly), snapshot saved to a file |
-| `BlobStore` (chapter text, cached pages, images) | SQLite `blobs` table | Files, indexed in `blobs` |
-| `Transport` (one HTTP exchange, no redirects) | undici with pinned, SSRF-checked DNS | Capacitor native HTTP |
-| HTML parser (`#html` import condition in the engine) | jsdom | WebKit `DOMParser` |
-| Bundled repository | `sources/` on disk | none |
+The core has no Node built-ins of its own. `createFolioCore(platform)` takes the pieces that
+depend on where it runs; `@folio/core/node` supplies them for Node:
 
-The API routes live in `@folio/core/api` (a framework-free router). The server mounts it under
-`/api`; the iOS app calls it in-process through the UI's platform layer
-(`packages/web/src/platform.ts`).
+| Platform piece | Node implementation |
+| --- | --- |
+| `DatabaseDriver` | `node:sqlite` |
+| `BlobStore` (chapter text, cached pages, images) | SQLite `blobs` table |
+| `Transport` (one HTTP exchange, no redirects) | undici with pinned, SSRF-checked DNS |
+| HTML parser (`#html` import condition in the engine) | jsdom (`DOMParser` in browsers) |
+| `EbookConverter` (optional) | Calibre's `ebook-convert`, run without a shell in a temporary folder |
+| Bundled repository | `sources/` on disk |
+
+The API routes live in `@folio/core/api` (a framework-free router) and the server mounts them
+under `/api`. Deployment: `desktop/` launchers for a PC, or the `Dockerfile` / `compose.yml`.
 
 ## 6. Frontend (`packages/web`)
 
-Mobile-first React app with bottom navigation (a side rail on wide screens): Home, Discover,
-Library, Updates, Extensions, Settings, plus the novel page, reader, source detail, source
+Mobile-first, installable React web app (manifest and home-screen icons) with bottom
+navigation (a side rail on wide screens): Home, Discover, Library, Updates, Extensions,
+Settings, plus the novel page, reader, source detail (with the definition editor), source
 creator, downloads and history screens. TanStack Query caches API data and SSE events
-invalidate it.
+invalidate it. A 401 from the API shows the sign-in screen. The reader scrolls or turns pages
+(CSS columns in a one-column-wide scroller), and reads aloud with the browser's speech
+synthesis.
 
 ## Adding a new website
 
 1. **No code:** Discover > Add website. Analyse a page, adjust and preview the rules, save.
-2. **Definition file:** copy `sources/template.yaml`, fill in selectors, then install it from
+2. **Site template:** Extensions > Add source > "Start from a site template", fill in the
+   name and address. Adjust later on the source's Definition tab.
+3. **Definition file:** copy `sources/template.yaml`, fill in selectors, then install it from
    Extensions > Add source (or publish it in a repository index).
-3. **Hard cases:** add a `script` with parser hooks. It still runs sandboxed.
-4. **First-party TypeScript plugin:** implement `SourcePlugin` and register it with
+4. **Hard cases:** add a `script` with parse or crawler hooks. It still runs sandboxed.
+5. **First-party TypeScript plugin:** implement `SourcePlugin` and register it with
    `registerBuiltin`.
 
 None of these paths touches the engine or the application core.

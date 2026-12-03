@@ -1,96 +1,128 @@
 # Folio
 
-A local-first light novel reader in the spirit of Tachimanga and Tachiyomi, built around a
-**universal text extraction engine** and a **plugin system for sources**. You add a website by
-installing or writing a source definition (JSON or YAML, optionally with a sandboxed script).
-You never change the application's code to do it.
+A self-hosted light novel reader in the spirit of Tachimanga and Tachiyomi. Run it on your PC
+(or in Docker on a home server) and read in any browser: on the computer itself, or on your
+phone, where you can add it to the home screen like an app.
+
+It is built around a **universal text extraction engine** and a **plugin system for sources**.
+You add a website by installing or writing a source definition (JSON or YAML, optionally with a
+sandboxed script). You never change the application's code to do it. Many sites run on a
+handful of common themes, so most sources are a few lines that extend a ready-made template.
 
 - **Extraction engine:** CSS, XPath, JSON-LD, embedded JSON (`__NEXT_DATA__`, JS variables),
   meta tags, regex, DOM heuristics and Mozilla Readability, with ordered fallbacks and full
   diagnostics. It never returns an empty chapter without saying why.
-- **Sources as plugins:** declarative definitions, a QuickJS sandbox for custom parser hooks,
-  repositories, enable/disable, update, a built-in test runner and an extraction log per source.
+- **Sources as plugins:** declarative definitions, site-theme templates (Madara/WordPress,
+  NovelFull, NovelMTL, NovelPub, FreeWebNovel, MangaStream, WordPress categories, Blogger),
+  a QuickJS sandbox for custom parsers and crawler-style hooks, repositories, a test runner,
+  an extraction log, and an editor in the browser.
 - **Source discovery:** paste any URL. Folio analyses the page, suggests rules, previews them
   live and saves the result as a custom source.
-- **Reader:** themes (light, sepia, dark, black), fonts, size, spacing, margins, width,
-  full-screen and distraction-free modes, table of contents, bookmarks, exact position restore,
-  automatic progress and completion tracking, next-chapter prefetch, keyboard shortcuts.
-- **Library:** categories, reading status, sort, filter and search, history,
-  cross-source duplicate detection ("also available from").
+- **Reader:** scroll or page-turn mode (tap, swipe or keys), read-aloud with voice, speed and
+  automatic next chapter, themes (light, sepia, dark, black), fonts, size, spacing, margins,
+  width, full-screen and distraction-free modes, table of contents, bookmarks, exact position
+  restore, progress tracking, next-chapter prefetch.
+- **Library:** categories, reading status, sort, filter and search, history, chapters grouped
+  by volume, cross-source duplicate detection ("also available from").
 - **Offline:** persistent download queue, compressed local storage, storage manager.
 - **Updates:** scheduled and manual checks, conditional HTTP requests, notifications, optional
   auto-download, per-novel and per-source switches.
-- **Export and backup:** EPUB 3, TXT, HTML and metadata JSON; gzip backup and merge-restore.
+- **Export and backup:** EPUB 3, TXT, HTML and metadata JSON; with
+  [Calibre](https://calibre-ebook.com) installed also AZW3, MOBI, PDF, DOCX, FB2 and RTF.
+  Gzip backup and merge-restore.
+- **Private by default:** one owner password, HttpOnly session cookies, login throttling.
+  Without a password Folio only answers on the computer it runs on.
 - **Responsible by design:** SSRF protection, robots.txt, rate limits, timeouts and size caps.
   Folio never bypasses logins, paywalls, CAPTCHAs or anti-bot systems.
 
-## Quick start
+## Run it on a Windows PC
 
-Requires Node.js 22.13 or newer. There are no native build steps (SQLite is Node's built-in
-`node:sqlite`).
+Requires [Node.js](https://nodejs.org/) 22.13 or newer and Git. In PowerShell:
+
+```powershell
+git clone https://github.com/goldenforex/folio.git; cd folio
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File desktop\create-shortcut.ps1
+```
+
+The script installs and builds Folio, asks you to choose a password (needed for your phone),
+and puts a **Folio** shortcut on the desktop and in the Start menu. Double-click it: the server
+starts in a minimised window and Folio opens in an app window. Close the minimised window to
+stop Folio. Run the script again after `git pull` to rebuild.
+
+| Option | Effect |
+| --- | --- |
+| `-Startup` | Also start Folio (without a window) when you sign in, so your phone can always reach it |
+| `-LocalOnly` | Only this PC can open Folio; no password needed |
+| `-NoStartMenu` | Skip the Start menu shortcut |
+
+On macOS or Linux, run `bash desktop/create-shortcut.sh`.
+
+### On your phone
+
+With Folio running and the phone on the same Wi-Fi, open the address the script printed (for
+example `http://192.168.1.20:4300/`) and sign in. In Safari tap **Share › Add to Home Screen**;
+on Android use **Install app** in Chrome's menu. The first time, Windows asks whether Node.js
+may use the network: allow it on **private** networks. Settings › Security shows the addresses,
+lets you change the password and signs out other devices.
+
+Away from home, use a private network such as [Tailscale](https://tailscale.com/) (install it
+on the PC and the phone, then open `http://<pc-name>:4300/`) rather than opening a port on your
+router.
+
+## Run it with Docker
 
 ```bash
-git clone https://github.com/goldenforex/folio.git && cd folio
+echo "FOLIO_PASSWORD=choose-a-long-password" > .env
 ```
+
+```bash
+docker compose up -d --build
+```
+
+Open `http://<server>:4300/` and sign in. Data lives in the `folio-data` volume. Add Calibre
+for the extra export formats with `docker compose build --build-arg WITH_CALIBRE=1`. If you put
+Folio behind a reverse proxy with HTTPS, forward the `Host` header unchanged.
+
+## Development
 
 ```bash
 npm install
 ```
 
 ```bash
-npm run build:web
+npm run dev
 ```
 
-```bash
-npm run serve:dev
-```
-
-Open http://127.0.0.1:4300/. `serve:dev` also starts the **local test site** on
-http://127.0.0.1:4100/, allows that address in the network settings and installs its three
-bundled sources, so you can try everything straight away.
-
-### Desktop shortcut
-
-On Windows, run this once from the Folio folder:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File desktop\create-shortcut.ps1
-```
-
-It installs dependencies and builds the interface if needed, then puts a **Folio** shortcut on
-your desktop and in the Start menu. The shortcut starts Node.js directly (a signed program, so
-Smart App Control allows it), runs the server in a minimised window and opens Folio in an
-Edge or Chrome app window. Close the minimised window to stop Folio. On macOS or Linux, run
-`bash desktop/create-shortcut.sh`.
+`npm run dev` starts the API, the Vite dev server with hot reload on :5173 and the **local test
+site** on :4100, allows that address in the network settings and installs its three bundled
+sources, so everything can be tried straight away.
 
 | Command | What it does |
 | --- | --- |
-| `npm run dev` | API server (with the test site) plus the Vite dev server with hot reload on :5173 |
-| `npm run serve` | Production server on :4300 serving the built UI (no test site) |
-| `npm run serve:dev` | Same, plus the test site and its sources |
-| `npm run testsite` | Only the test site |
-| `npm test` | All automated tests (engine, plugins, core, API) |
-| `npm run test:sqljs` | Core and API tests on the WebAssembly database used by the iOS app |
-| `npm run test:ios-browser` | The iOS build end to end in an iPhone-sized browser |
-| `npm run ios:build` / `npm run ios:open` | Build the iOS app bundle / open it in Xcode (Mac only) |
+| `npm run dev` | API server (with the test site) plus Vite with hot reload on :5173 |
+| `npm start` | Build the interface and serve it on :4300 |
+| `npm run serve` | Serve the built interface on :4300 (this computer only) |
+| `npm run serve:lan` | Same, reachable from other devices (set a password first) |
+| `npm run serve:dev` | Serve with the test site and its sources |
+| `npm run password` | Set or change the owner password |
+| `npm test` | All automated tests (engine, plugins, core, API, auth) |
 | `npm run typecheck` | TypeScript checks for every package |
 
-Server settings come from environment variables: `FOLIO_PORT` (4300), `FOLIO_HOST`
-(127.0.0.1), `FOLIO_DATA_DIR` (`./data`), `FOLIO_ALLOWED_HOSTS` (extra Host names, for example
-for LAN access), `FOLIO_DEV=1` and `FOLIO_TESTSITE_PORT` (4100).
+Environment variables: `FOLIO_PORT` (4300), `FOLIO_HOST` (127.0.0.1; `0.0.0.0` for other
+devices), `FOLIO_DATA_DIR` (`./data`), `FOLIO_PASSWORD` (sets the password at start-up),
+`FOLIO_ALLOWED_HOSTS` (extra Host names), `FOLIO_EBOOK_CONVERT` (path to Calibre's
+`ebook-convert`), `FOLIO_HTTPS_PROXY`, `FOLIO_DEV=1` and `FOLIO_TESTSITE_PORT` (4100).
 
-## iPhone and iPad
+## Adding sources
 
-The iOS app runs the whole of Folio on the device: engine, sources, database, downloads and
-updates, with offline reading. Build it on a Mac with Xcode:
-
-```bash
-npm install && npm run ios:build && npm run ios:open
-```
-
-No Mac? GitHub builds and uploads it to the App Store for you: see
-[docs/PUBLISHING.md](docs/PUBLISHING.md). See [docs/IOS.md](docs/IOS.md) for signing, running on your phone, trying it with the test site
-and App Store notes.
+Open **Extensions › Add source**, pick the theme the site uses under "Start from a site
+template", fill in its name and address, then **Validate** and **Install**. Run the test on
+the source's page, and adjust the definition on its **Definition** tab if something is missing.
+For any other site, use **Create from a website** or write a definition by hand: see
+[docs/PLUGIN_GUIDE.md](docs/PLUGIN_GUIDE.md).
 
 ## Technology
 
@@ -103,8 +135,7 @@ and App Store notes.
 | Database | SQLite via `node:sqlite` | Local-first, transactional, no native compile |
 | Networking | undici with a pinned DNS lookup | SSRF-safe connections, proxy support |
 | Server | Fastify | Fast, small, typed |
-| UI | React 19, React Router, TanStack Query, Vite | Mobile-first interface shared by the browser and the iOS app |
-| iOS | Capacitor 8, sql.js (SQLite in WebAssembly), native HTTP and file storage | The full core runs on the device |
+| UI | React 19, React Router, TanStack Query, Vite | Mobile-first installable web app |
 
 ## Layout
 
@@ -112,24 +143,24 @@ and App Store notes.
 folio/
   packages/
     engine/     @folio/engine    universal extraction engine (pure: no I/O, no DB, no UI)
-    plugins/    @folio/plugins   plugin SDK: interfaces, definition schema, QuickJS sandbox
+    plugins/    @folio/plugins   plugin SDK: definition schema, site templates, QuickJS sandbox
     core/       @folio/core      database, safe fetcher and every application service
-    server/     @folio/server    HTTP API, Server-Sent Events, static UI hosting
-    web/        @folio/web       React frontend (browser build and iOS build)
-    mobile/     @folio/mobile    iOS platform layer and Xcode project (Capacitor)
+    server/     @folio/server    HTTP API, login, Server-Sent Events, static UI hosting
+    web/        @folio/web       React web app
     testsite/   @folio/testsite  authorised local website with three different layouts
   sources/      bundled source repository (index.json + definitions + template)
+  desktop/      Windows / macOS / Linux launcher scripts
   docs/         ARCHITECTURE.md, PLUGIN_GUIDE.md
-  scripts/      dev runner
+  Dockerfile, compose.yml
 ```
 
 ## Documentation
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): modules, their interfaces and the data flow.
-- [docs/IOS.md](docs/IOS.md): building and running the iPhone/iPad app.
-- [docs/PLUGIN_GUIDE.md](docs/PLUGIN_GUIDE.md): writing sources, the selector language,
-  sandboxed scripts, repositories and testing.
+- [docs/PLUGIN_GUIDE.md](docs/PLUGIN_GUIDE.md): writing sources, templates, the selector
+  language, sandboxed scripts, repositories and testing.
 - [sources/template.yaml](sources/template.yaml): an annotated source template to copy.
+- [NOTICE](NOTICE): third-party work Folio builds on.
 
 ## Responsible use
 

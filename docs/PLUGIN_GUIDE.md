@@ -1,8 +1,15 @@
 # Writing Folio sources
 
-A source is a JSON or YAML document (`schema: folio-source/1`). Start from
-[`sources/template.yaml`](../sources/template.yaml), or let Discover > Add website generate one
-for you. The three bundled test-site sources show each style:
+A source is a JSON or YAML document (`schema: folio-source/1`). There are three ways to start:
+
+1. **Site template** (quickest): many novel sites run on a common WordPress or CMS theme.
+   Extensions > Add source > "Start from a site template" writes a definition that `extends`
+   it; you only fill in the name and address. See [Site templates](#site-templates).
+2. **From a website:** Discover > Add website analyses a page and generates rules.
+3. **By hand:** copy [`sources/template.yaml`](../sources/template.yaml).
+
+Installed sources can be edited on their **Definition** tab (Ctrl+S saves), then checked with
+**Run test**. The three bundled test-site sources show each style:
 
 | File | Shows |
 | --- | --- |
@@ -23,7 +30,10 @@ for you. The three bundled test-site sources show each style:
 | `settings` | no | `[{ key, label, type: string\|number\|boolean\|select, default, options }]`, usable as `{setting.key}` |
 | `search`, `popular`, `latest`, `genres` | no | Listing definitions (see below). `genres` also needs `options: [{ name, value }]`. |
 | `novel`, `chapterList`, `chapter` | no | Extraction rules. Anything you leave out is detected automatically. |
-| `script` | no | Sandboxed parser hooks (max 256 KB) |
+| `script` | no | Sandboxed parse and crawler hooks (max 256 KB) |
+| `extends` | no | Name of a [site template](#site-templates) to build on |
+| `params` | no | Values for the template's (or your own script's) settings, readable in scripts as `params` |
+| `listings` | no | `[popular, latest]`: listings provided by a script's `listing()` hook |
 
 ## Listings (search, popular, latest, genres)
 
@@ -46,6 +56,37 @@ search:
 Template variables: `{baseUrl} {query} {page} {pageIndex} {genre} {novelUrl} {novelPath}
 {novelSlug} {setting.KEY}`. Values are URL-encoded. `zeroBasedPages: true` makes `{page}`
 start at 0.
+
+## Site templates
+
+```yaml
+schema: folio-source/1
+id: com.example.novels
+name: Example Novels
+baseUrl: https://novels.example.com
+lang: en
+version: 1.0.0
+extends: madara
+params:
+  listPath: series          # this site uses /series/<slug>/ instead of /novel/<slug>/
+```
+
+| Template | For sites that… | Params (defaults) |
+| --- | --- | --- |
+| `madara` (alias `wordpress`) | run the WordPress Madara theme: `li.wp-manga-chapter`, `/ajax/chapters/` | `listPath: novel`, `chapterListSelector: "li.wp-manga-chapter a"`, `bodyFromParagraphs: false` |
+| `novelfull` | use the NovelFull / ReadNovelFull layout: `#list-page`, `/ajax/chapter-archive` | `chapterListOnNovelPage: false` |
+| `novelmtl` | use a POST search form and a paginated `ul.chapter-list` | — |
+| `novelpub` | use the NovelPub / LightNovelPub layout: token search, `/chapters/page-N` | — |
+| `freewebnovel` | use the FreeWebNovel layout: POST search, `#idData` chapter list | — |
+| `mangastream` | run a MangaStream-family theme: `.eplister` chapter lists | — |
+| `wpcategory` | are WordPress blogs where a novel is a category and each chapter a post (read through the WP REST API) | `apiRoot`, `novelUrlPattern`, `postsPerPage: 100`, `landingLinkSelector` |
+| `blogger` | are Blogger blogs where a novel is a label (read through the JSON feed) | `pageSize: 500`, `nonNovelLabels` |
+
+Anything you write next to `extends` wins over the template, field by field: a rule such as
+`novel.title` or `chapter.content` replaces the template's rule for that field only, `remove` and `filters` lists are
+added to the template's, and functions in your `script` replace the template's functions of the
+same name. If a site almost fits, override just the part that differs. If no template fits,
+write the definition without `extends`.
 
 ## Selector language
 
@@ -124,18 +165,56 @@ script: |
   }
 ```
 
-Hooks: `parseSearch(url)` / `parseListing(url)` → `[{ url, title, cover?, author? }]`,
-`parseNovel(url)` → partial metadata merged over the automatic result,
-`parseChapterList(url, novelUrl)` → `[{ url, title, number?, date? }]`, `parseChapter(url)` →
-HTML, `chapterListUrl(novelUrl)` → URL.
+**Parse hooks** work on a page Folio already fetched (the current document is the default for
+`select` and friends): `parseSearch(url)` / `parseListing(url)` →
+`[{ url, title, cover?, author? }]`, `parseNovel(url)` → partial metadata merged over the
+automatic result, `parseChapterList(url, novelUrl)` → `[{ url, title, number?, volume?, date? }]`,
+`parseChapter(url)` → HTML, `chapterListUrl(novelUrl)` → URL.
+
+**Crawler hooks** are `async` and may fetch more pages, for sites where one page is not enough
+(an AJAX chapter list, a JSON API, a paginated table of contents):
+
+```js
+async function search(query, page) {
+  const doc = await fetchDoc(baseUrl + '/?s=' + encodeURIComponent(query) + '&paged=' + page);
+  const items = select('.c-tabs-item__content', doc).map(function (el) {
+    const a = selectOne('.post-title a', el);
+    return { url: a.attrs.href, title: a.text, cover: value('img@data-src|img@src', el) };
+  });
+  return { items: items, hasNext: items.length >= 10 };
+}
+async function getChapterList(novelUrl) {
+  const res = await fetchText(novelUrl.replace(/\/?$/, '/') + 'ajax/chapters/', { method: 'POST' });
+  const doc = parse(res.text, res.url);
+  return select('li.wp-manga-chapter a', doc).map(function (a) { return { url: a.attrs.href, title: a.text }; }).reverse();
+}
+```
+
+| Hook | Returns |
+| --- | --- |
+| `search(query, page)`, `genre(genre, page)` | `[items]` or `{ items, hasNext }` |
+| `listing(kind, page)` | same; list the kinds in `listings: [popular, latest]` |
+| `getNovel(url)` | partial metadata (the novel page is the default document) |
+| `getChapterList(novelUrl)` | `[{ url, title, number?, volume?, date? }]` |
+| `getChapter(url)` | chapter HTML (the chapter page is the default document) |
+
+Network helpers, only inside crawler hooks: `fetchText(url, opts?)` →
+`{ url, status, headers, text }`, `fetchJson(url, opts?)`, `fetchDoc(url, opts?)` → a document
+for `select(…, doc)`. `opts`: `method`, `body`, `form` (object, sent url-encoded), `json`,
+`headers`, `fresh` (skip the cache). Requests go through Folio's fetcher, so they follow the
+source's `hosts` allowlist, robots.txt, the rate limit and the cache, and a 401/403, CAPTCHA
+or anti-bot page fails the hook with a clear error rather than being worked around.
+`parse(html, url)` turns a string into a document; `form(obj)` url-encodes an object. Globals:
+`baseUrl` (without a trailing slash) and `params`.
 
 Helpers: `select(css, within?)`, `selectOne`, `xpath`, `value(rule, within?)`, `values`,
 `textOf`, `htmlOf`, `outerHtmlOf`, `attr(el, name)`, `resolve(href)`, `jsonLd()`,
 `embedded(locator, path?)`, `pageHtml()`, `chapterNumber(title, url)`, `parseDate(text)`,
-`log(...)`. Elements are plain objects `{ id, tag, text, attrs }`.
+`log(...)`. Elements are plain objects `{ id, tag, text, attrs }`. Every helper that reads a
+document takes the document (from `fetchDoc` or `parse`) as an optional last argument.
 
-Limits: 32 MB of memory and 2 s per call. There is no network, file system, timers or host
-object access. Exceptions and timeouts are reported as `SCRIPT_ERROR` / `SCRIPT_TIMEOUT` in
+Limits: 48 MB of memory and 2 s of CPU per execution slice (time spent waiting for the network
+does not count). There is no direct network, file system, timers or host object access. Exceptions and timeouts are reported as `SCRIPT_ERROR` / `SCRIPT_TIMEOUT` in
 the source's extraction log, and other sources are not affected.
 
 ## Repositories
