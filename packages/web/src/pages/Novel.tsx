@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -74,6 +74,13 @@ export default function NovelPage() {
     if (filter === 'downloaded') list = list.filter((c) => c.stored === 'download');
     return desc ? [...list].reverse() : list;
   }, [q.data, filter, desc]);
+  // Volume headings when the source reports more than one volume
+  const volumes = useMemo(() => {
+    const all = q.data?.chapters ?? [];
+    const byVol = new Map<number, number[]>();
+    for (const c of all) if (c.volume != null) byVol.set(c.volume, [...(byVol.get(c.volume) ?? []), c.id]);
+    return byVol.size > 1 ? byVol : null;
+  }, [q.data]);
 
   if (q.isLoading) return <Spinner center />;
   if (q.error) return (<><TopBar title="" back /><ErrorBox error={q.error} /></>);
@@ -210,9 +217,30 @@ export default function NovelPage() {
           <div className="card muted small">{novel.chaptersFetchedAt ? 'No chapters match this filter.' : 'The chapter list has not been loaded. Tap refresh.'}</div>
         ) : (
           <div className="list">
-            {chapters.slice(0, limit).map((c) => (
+            {chapters.slice(0, limit).map((c, i, shown) => (
+              <Fragment key={c.id}>
+              {volumes && c.volume != null && (i === 0 || shown[i - 1].volume !== c.volume) && (
+                <div className="volume-head">
+                  <span>Volume {formatVolume(c.volume)}</span>
+                  <span className="faint small">{volumes.get(c.volume)?.length ?? 0} chapters</span>
+                  <span className="spacer" />
+                  <button
+                    className="btn sm"
+                    onClick={() => {
+                      const ids = volumes.get(c.volume!) ?? [];
+                      const all = ids.every((x) => selected.has(x));
+                      setSelected((prev) => {
+                        const next = new Set(prev);
+                        for (const x of ids) all ? next.delete(x) : next.add(x);
+                        return next;
+                      });
+                    }}
+                  >
+                    {(volumes.get(c.volume) ?? []).every((x) => selected.has(x)) ? 'Deselect' : 'Select'}
+                  </button>
+                </div>
+              )}
               <div
-                key={c.id}
                 className={`chapter-row ${c.read ? 'read' : ''} ${selected.has(c.id) ? 'selected' : ''}`}
                 onClick={() => (selecting ? toggleSel(c.id) : nav(`/read/${c.id}`))}
                 onContextMenu={(e) => {
@@ -234,6 +262,7 @@ export default function NovelPage() {
                   <MoreVertical size={18} />
                 </button>
               </div>
+              </Fragment>
             ))}
           </div>
         )}
@@ -334,4 +363,8 @@ export default function NovelPage() {
       )}
     </>
   );
+}
+
+function formatVolume(v: number): string {
+  return Number.isInteger(v) ? String(v) : v.toFixed(1);
 }

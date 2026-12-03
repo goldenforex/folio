@@ -384,3 +384,5 @@ pre.code { background: var(--surface-2); border: 1px solid var(--border); border
 }
 .tts-pill .icon-btn { width: 34px; height: 34px; color: var(--r-text); }
 @media (max-width: 420px) { .reader-bar .hide-narrow { display: none; } .reader-bar.bottom { gap: 2px; } }
+.volume-head { display: flex; align-items: center; gap: 10px; padding: 14px 4px 6px; font-weight: 700; font-size: 14px; border-bottom: 1px solid var(--border); }
+.volume-head:first-child { padding-top: 4px; }
