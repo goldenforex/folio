@@ -63,6 +63,23 @@ stop Folio. Run the script again after `git pull` to rebuild.
 
 On macOS or Linux, run `bash desktop/create-shortcut.sh`.
 
+### As a desktop app (Folio.exe)
+
+```powershell
+npm install; npm run desktop:package
+```
+
+This downloads Electron the first time and builds `release\Folio-win32-x64\`. Double-click `Folio.exe` in it (or pin it to the taskbar):
+it starts the Folio server in the background, opens Folio in its own window, and stops the server
+when you close the window. No separate Node.js install is needed to run it, and the folder can be
+copied to another Windows PC. The library is kept in `%APPDATA%\Folio\data`, the server log in
+`%APPDATA%\Folio\logs\server.log`. The app only answers on this computer; set `FOLIO_HOST=0.0.0.0`
+(and a password) before starting it to reach it from your phone. If a Folio server is already
+running on port 4300, the app opens that one instead of starting its own. Run the package command
+again after `git pull` to rebuild (close Folio first).
+
+`npm run desktop` runs the same app straight from the source folder (using the repo's `data/`).
+
 ### On your phone
 
 With Folio running and the phone on the same Wi-Fi, open the address the script printed (for

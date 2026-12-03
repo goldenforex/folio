@@ -11,6 +11,9 @@
  *
  * Pass --open to open the UI in an app window (used by the desktop shortcut). If Folio is
  * already running, --open just opens the window and exits.
+ *
+ * The desktop app (packages/desktop) runs this file as a child process with an IPC channel and
+ * shuts it down by disconnecting.
  */
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -86,10 +89,15 @@ if (host === '0.0.0.0' || host === '::') {
 }
 if (open) openApp(`${base}/`);
 
+let stopping = false;
 const shutdown = async () => {
+  if (stopping) return; // e.g. Ctrl+C and the desktop app disconnecting at the same time
+  stopping = true;
   await app.close();
   await folio.close();
   process.exit(0);
 };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+// Started by the desktop app with an IPC channel: stop cleanly when the app closes it (or exits).
+if (process.send) process.on('disconnect', shutdown);

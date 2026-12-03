@@ -42,7 +42,9 @@ export function lanUrls(port: number): string[] {
 const BODY_TYPES = ['application/json', 'application/octet-stream', 'application/gzip', 'application/x-gzip'];
 
 export async function buildServer(folio: Folio, opts: ServerOptions = {}): Promise<FastifyInstance> {
-  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 64 * 1024 * 1024 });
+  // forceCloseConnections: open /api/events streams never end on their own, so without it
+  // app.close() (Ctrl+C, closing the desktop app) waits for every client to go away.
+  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 64 * 1024 * 1024, forceCloseConnections: true });
   const localHosts = new Set(['localhost', '127.0.0.1', '[::1]', ...(opts.allowedHosts ?? [])]);
   const handle = createApiRouter(folio);
   const auth = new AuthService(folio.db);
