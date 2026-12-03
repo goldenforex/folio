@@ -198,4 +198,20 @@ export const MIGRATIONS: string[] = [
   INSERT INTO blobs (ns, key, data, size) SELECT 'image', url, body, length(body) FROM images WHERE length(body) > 0;
   UPDATE images SET body = x'';
   `,
+  /* 3: owner login for the web app; cached responses keep their headers */ `
+  CREATE TABLE auth (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    password_hash TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE sessions (
+    token_hash TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    user_agent TEXT,
+    ip TEXT
+  );
+  ALTER TABLE http_cache ADD COLUMN headers TEXT;
+  `,
 ];

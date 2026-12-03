@@ -10,7 +10,8 @@
 export * from './types';
 export * from './definition';
 export { DeclarativeSource, manifestFromDefinition } from './declarative';
-export { ScriptSandbox, HOOKS, type HookName } from './sandbox';
+export { ScriptSandbox, HOOKS, SYNC_HOOKS, ASYNC_HOOKS, type HookName, type SandboxNetwork } from './sandbox';
+export { TEMPLATES, type SourceTemplate } from './templates';
 export * from './repository';
 
 import { loadDefinition, type SourceDefinition } from './definition';

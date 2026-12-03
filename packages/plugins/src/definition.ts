@@ -9,6 +9,7 @@ import { validateRule } from '@folio/engine';
 import type { ChapterListRules, ChapterRules, ListingRules, NovelRules, NovelStatus, FieldRule } from '@folio/engine';
 export type { FieldRule };
 import type { SettingDefinition } from './types';
+import { TEMPLATES } from './templates';
 
 export const DEFINITION_SCHEMA = 'folio-source/1';
 
@@ -55,6 +56,12 @@ export function listingRules(l: ListingDefinition): ListingRules {
 
 export interface SourceDefinition {
   schema?: string;
+  /** Inherit from a built-in template (see templates.ts), e.g. "madara". */
+  extends?: string;
+  /** Values for the template's script (see the template's documented params). */
+  params?: Record<string, unknown>;
+  /** Listing kinds served by an async `listing(kind, page)` script hook. */
+  listings?: Array<'popular' | 'latest'>;
   id: string;
   name: string;
   baseUrl: string;
@@ -75,7 +82,11 @@ export interface SourceDefinition {
   novel?: NovelRules & { statusMap?: Record<string, NovelStatus> };
   chapterList?: ChapterListRules & { request?: RequestTemplate };
   chapter?: ChapterRules & { parserPosition?: 'first' | 'last' };
-  /** Sandboxed JavaScript defining optional hooks: parseSearch, parseNovel, parseChapterList, parseChapter, chapterListUrl. */
+  /**
+   * Sandboxed JavaScript. Synchronous parse hooks: parseSearch, parseListing, parseNovel,
+   * parseChapterList, parseChapter, chapterListUrl. Asynchronous crawler hooks that may fetch:
+   * search, listing, genre, getNovel, getChapterList, getChapter.
+   */
   script?: string;
 }
 
@@ -145,7 +156,13 @@ const LISTING_FIELDS = ['list', 'link', 'title', 'cover', 'author', 'description
 export function validateDefinition(input: unknown): { definition?: SourceDefinition; errors: string[] } {
   const errors: string[] = [];
   if (!input || typeof input !== 'object' || Array.isArray(input)) return { errors: ['The definition must be an object.'] };
-  const d = input as SourceDefinition;
+  const raw = input as SourceDefinition;
+  if (raw.extends !== undefined && (typeof raw.extends !== 'string' || !TEMPLATES[raw.extends])) {
+    return { errors: [`extends: unknown template "${String(raw.extends)}" (available: ${Object.keys(TEMPLATES).join(', ')})`] };
+  }
+  if (raw.params !== undefined && (typeof raw.params !== 'object' || raw.params === null || Array.isArray(raw.params))) errors.push('params: must be an object');
+  if (raw.listings !== undefined && (!Array.isArray(raw.listings) || raw.listings.some((k) => k !== 'popular' && k !== 'latest'))) errors.push('listings: list of "popular" / "latest"');
+  const d = resolveTemplate(raw);
   if (d.schema !== undefined && d.schema !== DEFINITION_SCHEMA) errors.push(`schema: unsupported "${d.schema}" (expected ${DEFINITION_SCHEMA})`);
   if (typeof d.id !== 'string' || !/^[a-z0-9][a-z0-9._-]{2,63}$/.test(d.id)) errors.push('id: 3-64 lowercase letters, digits, ".", "_" or "-"');
   if (typeof d.name !== 'string' || !d.name.trim() || d.name.length > 80) errors.push('name: required, at most 80 characters');
@@ -199,6 +216,36 @@ export function validateDefinition(input: unknown): { definition?: SourceDefinit
     else if (new TextEncoder().encode(d.script).length > MAX_SCRIPT_BYTES) errors.push(`script: larger than ${MAX_SCRIPT_BYTES / 1024} KB`);
   }
   return errors.length ? { errors } : { definition: d, errors };
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+/** Lists that accumulate (like lncrawl's cleaner sets) instead of being replaced. */
+const CONCAT_KEYS = new Set(['remove', 'filters']);
+
+function merge(base: unknown, over: unknown, key = ''): unknown {
+  if (over === undefined) return base;
+  if (CONCAT_KEYS.has(key) && Array.isArray(base) && Array.isArray(over)) return [...base, ...over];
+  if (isPlainObject(base) && isPlainObject(over)) {
+    const out: Record<string, unknown> = { ...base };
+    for (const [k, v] of Object.entries(over)) out[k] = merge(base[k], v, k);
+    return out;
+  }
+  return over;
+}
+
+/** Merge a definition over its template. The definition's own script hooks win. */
+export function resolveTemplate(def: SourceDefinition): SourceDefinition {
+  if (!def.extends) return def;
+  const t = TEMPLATES[def.extends];
+  if (!t) return def;
+  const { script: tScript, ...tDef } = t.definition;
+  const merged = merge(tDef, { ...def, script: undefined }) as SourceDefinition;
+  merged.params = { ...t.params, ...(def.params ?? {}) };
+  merged.script = [tScript, def.script].filter(Boolean).join('\n;\n') || undefined;
+  return merged;
 }
 
 export function loadDefinition(text: string): SourceDefinition {

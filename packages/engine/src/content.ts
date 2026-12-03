@@ -38,7 +38,17 @@ export interface CleanResult {
 }
 
 const JUNK_TAGS =
-  'script,style,noscript,iframe,frame,frameset,form,button,input,select,textarea,nav,aside,footer,svg,canvas,object,embed,template,link,meta,ins,video,audio,map,dialog,applet';
+  'script,style,noscript,iframe,frame,frameset,form,button,input,select,textarea,nav,aside,footer,svg,canvas,object,embed,template,link,meta,ins,video,audio,map,dialog,applet,amp-auto-ads,output,source,tfoot,pirate';
+
+/**
+ * Ad, share and donation blocks that are never chapter text. List adopted from
+ * lightnovel-crawler's TextCleaner.bad_css (GPL-3.0, see NOTICE).
+ */
+export const DEFAULT_REMOVE = [
+  '.adblock-service', '.sharedaddy', '.saboxplugin-wrap', '.adbox', '.ads-middle', '.ads', '.adsbygoogle', '.adsense-code',
+  '.cb_p6_patreon_button', '.code-block', '.ezoic-ad-adaptive', '.ezoic-ad', '.ezoic-adpicker-ad', '.googlepublisherads',
+  '.inline-ad-slot', '.jp-relatedposts', '.wp-post-navigation', "a[href*='patreon.com']", "a[href*='paypal.me']", "a[href*='ko-fi.com']",
+];
 
 /** class/id fragments that mark non-content blocks. Matched on word boundaries. */
 const JUNK_NAME =
@@ -92,7 +102,7 @@ export function stripJunk(root: Element, extraRemove: string[] = []): number {
     }
   };
   drop(root.querySelectorAll(JUNK_TAGS));
-  for (const sel of extraRemove) {
+  for (const sel of [...DEFAULT_REMOVE, ...extraRemove]) {
     try {
       drop(root.querySelectorAll(sel));
     } catch {

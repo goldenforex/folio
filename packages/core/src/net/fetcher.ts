@@ -61,6 +61,13 @@ export function decode(buf: Uint8Array, contentType: string | undefined): string
   }
 }
 
+/** Response headers worth keeping with a cached page (pagination counters, links). */
+function pickHeaders(h: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(h)) if (/^(x-wp-total(pages)?|link|x-total(-count)?|x-pagination-.*)$/i.test(k)) out[k.toLowerCase()] = v;
+  return out;
+}
+
 export class Fetcher {
   readonly limiter: RateLimiter;
   private robots = new Map<string, { rules: RobotsRules | null; at: number }>();
@@ -157,10 +164,11 @@ export class Fetcher {
 
   private statusError(status: number, url: string, host: string): FetchError {
     if (status === 401 || status === 403) {
-      return new FetchError('ACCESS_DENIED', `${host} refused access (HTTP ${status}). The page may require a login or block automated readers; Folio does not bypass access controls.`, url, status);
+      return new FetchError('ACCESS_DENIED', `${host} refused access (HTTP ${status}). The page may need a login (add your session cookie in the source's settings if it supports one) or the site blocks automated readers; Folio does not bypass access controls.`, url, status);
     }
-    if (status === 429) return new FetchError('RATE_LIMITED', `${host} asked Folio to slow down (HTTP 429). Requests to it are paused for a while.`, url, status);
-    if (status === 404) return new FetchError('HTTP_ERROR', `Page not found on ${host} (HTTP 404).`, url, status);
+    if (status === 429) return new FetchError('RATE_LIMITED', `${host} asked Folio to slow down (HTTP 429). Requests to it are paused for a while; if this keeps happening, give the source a slower rate limit.`, url, status);
+    if (status === 404) return new FetchError('HTTP_ERROR', `Page not found on ${host} (HTTP 404). If this happens for every novel, the site has probably changed its URLs and the source needs updating.`, url, status);
+    if (status >= 500) return new FetchError('HTTP_ERROR', `${host} had a server error (HTTP ${status}). This is usually temporary; try again later.`, url, status);
     return new FetchError('HTTP_ERROR', `${host} answered HTTP ${status}.`, url, status);
   }
 
@@ -178,8 +186,15 @@ export class Fetcher {
     let cachedBody = cached ? await this.cachedBody(key) : undefined;
     if (cached && !cachedBody) cached = undefined; // body evicted: treat as a miss
     const ttl = this.settings().cacheTtlMinutes * 60000;
+    const cachedHeaders = (): Record<string, string> => {
+      try {
+        return { ...(cached?.headers ? JSON.parse(cached.headers) : {}), 'content-type': cached?.content_type ?? '' };
+      } catch {
+        return { 'content-type': cached?.content_type ?? '' };
+      }
+    };
     if (cached && cachedBody && !init.fresh && Date.now() - Date.parse(cached.fetched_at) < ttl) {
-      return { url: cached.final_url, status: cached.status, headers: { 'content-type': cached.content_type ?? '' }, text: decode(cachedBody, cached.content_type), fromCache: true };
+      return { url: cached.final_url, status: cached.status, headers: cachedHeaders(), text: decode(cachedBody, cached.content_type), fromCache: true };
     }
     const conditional: Record<string, string> = {};
     if (cached?.etag) conditional['If-None-Match'] = cached.etag;
@@ -188,7 +203,7 @@ export class Fetcher {
     const host = new URL(res.url).host;
     if (res.status === 304 && cached && cachedBody) {
       this.db.run('UPDATE http_cache SET fetched_at = ? WHERE key = ?', now(), key);
-      return { url: cached.final_url, status: 200, headers: { 'content-type': cached.content_type ?? '' }, text: decode(cachedBody, cached.content_type), fromCache: true };
+      return { url: cached.final_url, status: 200, headers: cachedHeaders(), text: decode(cachedBody, cached.content_type), fromCache: true };
     }
     if (res.status < 200 || res.status >= 300) throw this.statusError(res.status, res.url, host);
     const ct = res.headers['content-type'] ?? 'text/html';
@@ -196,9 +211,9 @@ export class Fetcher {
     if (cacheable) {
       await this.blobs.put('http', key, gzip(res.body));
       this.db.run(
-        `INSERT INTO http_cache (key, url, status, etag, last_modified, content_type, body, final_url, fetched_at) VALUES (?, ?, ?, ?, ?, ?, x'', ?, ?)
-         ON CONFLICT(key) DO UPDATE SET status = excluded.status, etag = excluded.etag, last_modified = excluded.last_modified, content_type = excluded.content_type, final_url = excluded.final_url, fetched_at = excluded.fetched_at`,
-        key, url, res.status, res.headers.etag ?? null, res.headers['last-modified'] ?? null, ct, res.url, now()
+        `INSERT INTO http_cache (key, url, status, etag, last_modified, content_type, body, final_url, fetched_at, headers) VALUES (?, ?, ?, ?, ?, ?, x'', ?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET status = excluded.status, etag = excluded.etag, last_modified = excluded.last_modified, content_type = excluded.content_type, final_url = excluded.final_url, fetched_at = excluded.fetched_at, headers = excluded.headers`,
+        key, url, res.status, res.headers.etag ?? null, res.headers['last-modified'] ?? null, ct, res.url, now(), JSON.stringify(pickHeaders(res.headers))
       );
     }
     cachedBody = undefined;
