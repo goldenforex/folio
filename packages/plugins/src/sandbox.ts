@@ -26,7 +26,7 @@ function quickjs(): Promise<QuickJSWASMModule> {
 }
 
 export const SYNC_HOOKS = ['parseSearch', 'parseListing', 'parseNovel', 'parseChapterList', 'parseChapter', 'chapterListUrl'] as const;
-export const ASYNC_HOOKS = ['search', 'listing', 'genre', 'getNovel', 'getChapterList', 'getChapter'] as const;
+export const ASYNC_HOOKS = ['search', 'listing', 'genre', 'getNovel', 'getChapterList', 'getChapter', 'login'] as const;
 export const HOOKS = [...SYNC_HOOKS, ...ASYNC_HOOKS] as const;
 export type SyncHookName = (typeof SYNC_HOOKS)[number];
 export type AsyncHookName = (typeof ASYNC_HOOKS)[number];
@@ -304,7 +304,7 @@ export class ScriptSandbox {
   private async hostCallAsync(op: string, args: any[]): Promise<unknown> {
     if (!this.network) throw new Error('network access is only available inside asynchronous hooks');
     const url = String(args[0]);
-    const o = (args[1] ?? {}) as { method?: string; body?: string; form?: Record<string, unknown>; json?: unknown; headers?: Record<string, string>; fresh?: boolean };
+    const o = (args[1] ?? {}) as { method?: string; body?: string; form?: Record<string, unknown>; json?: unknown; headers?: Record<string, string>; fresh?: boolean; noStore?: boolean };
     const headers: Record<string, string> = { ...(o.headers ?? {}) };
     let body = o.body;
     if (o.form) {
@@ -317,7 +317,7 @@ export class ScriptSandbox {
       headers['Content-Type'] = 'application/x-www-form-urlencoded';
     }
     const method = (o.method ?? (body !== undefined ? 'POST' : 'GET')).toUpperCase() === 'POST' ? 'POST' : 'GET';
-    const res = await this.network.fetch(url, { method, body, headers, fresh: o.fresh });
+    const res = await this.network.fetch(url, { method, body, headers, fresh: o.fresh, noStore: o.noStore });
     if (op === 'fetch') return { url: res.url, status: res.status, headers: res.headers, text: res.text };
     if (op === 'fetchDoc') {
       if (this.disposed) return undefined;

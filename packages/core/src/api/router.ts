@@ -108,6 +108,21 @@ export function createApiRouter(folio: Folio) {
       updateIntervalHours: b.updateIntervalHours === undefined ? undefined : b.updateIntervalHours === null ? null : Number(b.updateIntervalHours),
     });
   });
+  /* sign-in & access: the user's own session with the site */
+  add('GET', '/sources/:id/session', (c) => sources.session(c.params.id));
+  add('POST', '/sources/:id/session/login', (c) =>
+    sources.login(c.params.id, str(c.body?.username, 'username', 300), str(c.body?.password, 'password', 300), c.body?.remember === true)
+  );
+  add('PUT', '/sources/:id/session/cookies', (c) => sources.importCookies(c.params.id, str(c.body?.text, 'text', 256 * 1024), c.body?.userAgent ? str(c.body.userAgent, 'userAgent', 500) : null));
+  add('POST', '/sources/:id/session/window', async (c) => (await sources.openWindow(c.params.id, c.body?.url ? str(c.body.url, 'url', 2000) : undefined), sources.session(c.params.id)));
+  add('POST', '/sources/:id/session/window/finish', async (c) => (await sources.finishWindow(c.params.id), sources.session(c.params.id)));
+  add('DELETE', '/sources/:id/session/window', async (c) => (await sources.cancelWindow(c.params.id), { ok: true }));
+  add('PATCH', '/sources/:id/session', (c) => {
+    const mode = c.body?.browserMode;
+    if (mode !== undefined) sources.setBrowserMode(c.params.id, mode === 'default' || mode === null ? null : mode);
+    return sources.session(c.params.id);
+  });
+  add('DELETE', '/sources/:id/session', (c) => (sources.signOut(c.params.id), { ok: true }));
   add('POST', '/sources/:id/test', (c) => sources.test(c.params.id, c.body?.query || undefined));
   add('GET', '/sources/:id/logs', (c) => sources.logs(c.params.id, Math.min(300, Number(c.query.limit ?? 100))));
   add('DELETE', '/sources/:id/logs', (c) => (sources.clearLogs(c.params.id), { ok: true }));

@@ -5,7 +5,10 @@
  * Retry-After backoff), timeouts, response size caps, content-type checks, charset decoding
  * and an HTTP cache with conditional requests (ETag / Last-Modified).
  *
- * It does not, and must not, solve CAPTCHAs, evade anti-bot systems or bypass logins.
+ * Sessions: a request can carry the source's cookie jar (the user's own login or a
+ * "verify you are human" check the user passed themselves in a browser window) and can be
+ * routed through a real browser. Folio never solves CAPTCHAs or challenges automatically: a
+ * challenge page is reported as CHALLENGE so the user can pass it themselves.
  */
 import type { FetchInit, FetchResult } from '@folio/plugins';
 import { Database, now } from '../db/database';
@@ -15,7 +18,8 @@ import { FetchError } from './errors';
 import { RateLimiter } from './ratelimit';
 import { isAllowedByRobots, parseRobots, type RobotsRules } from './robots';
 import { validateUrl, UrlPolicyError, type UrlPolicy } from './ssrf';
-import type { Transport, TransportResponse } from './transport';
+import type { Transport, TransportRequest, TransportResponse } from './transport';
+import type { CookieJar } from './cookies';
 
 export { FetchError, type FetchErrorCode } from './errors';
 
@@ -28,8 +32,27 @@ export interface NetworkSettings extends UrlPolicy {
   userAgent: string;
 }
 
+/** Loads pages through a real browser (see @folio/core/node's BrowserDriver). */
+export interface BrowserFetch {
+  fetch(req: TransportRequest & { jar: CookieJar }): Promise<TransportResponse>;
+}
+
+/** The user's session with a site, attached to a source's requests. */
+export interface RequestSession {
+  /** Partitions the HTTP cache so signed-in pages are not mixed with anonymous ones. */
+  key: string;
+  jar: CookieJar;
+  /** User-Agent of the browser the session was created in (cookies such as cf_clearance are tied to it). */
+  userAgent?: string | null;
+  /** Called after the site changed the jar, to persist it. */
+  onChange?: () => void;
+  /** When set, requests go through this real browser instead of the HTTP client. */
+  browser?: BrowserFetch | null;
+}
+
 export interface RequestOptions extends FetchInit {
   signal?: AbortSignal;
+  session?: RequestSession | null;
   /** Minimum spacing between requests to this host (from the source's rateLimit). */
   intervalMs?: number;
   referer?: string;
@@ -81,8 +104,15 @@ export class Fetcher {
     this.limiter = new RateLimiter(settings().defaultIntervalMs);
   }
 
+  /** The current URL policy (private-host allowlist), for the browser's request checks. */
+  policy(): UrlPolicy {
+    return { allowedPrivateHosts: this.settings().allowedPrivateHosts };
+  }
+
   private cacheKey(url: string, init: RequestOptions): string {
-    return sha1Hex(`${init.method ?? 'GET'} ${url} ${init.body ?? ''}`);
+    const s = init.session;
+    const part = s && (s.jar.size || s.browser) ? ` session:${s.key}` : '';
+    return sha1Hex(`${init.method ?? 'GET'} ${url} ${init.body ?? ''}${part}`);
   }
 
   private async checkRobots(u: URL, signal?: AbortSignal): Promise<void> {
@@ -109,21 +139,25 @@ export class Fetcher {
 
   private raw(u: URL, init: RequestOptions): Promise<TransportResponse> {
     const s = this.settings();
-    return this.transport.request({
-      url: u.toString(),
-      method: init.method ?? 'GET',
-      headers: {
-        'User-Agent': s.userAgent,
-        Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'en;q=0.9,*;q=0.5',
-        ...(init.referer ? { Referer: init.referer } : {}),
-        ...(init.headers ?? {}),
-      },
-      body: init.body,
-      timeoutMs: s.timeoutMs,
-      maxBytes: s.maxBytes,
-      signal: init.signal,
-    });
+    const session = init.session;
+    const headers: Record<string, string> = {
+      'User-Agent': session?.userAgent || s.userAgent,
+      Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'en;q=0.9,*;q=0.5',
+      ...(init.referer ? { Referer: init.referer } : {}),
+      ...(init.headers ?? {}),
+    };
+    if (session) {
+      const jarCookies = session.jar.header(u.toString());
+      const own = Object.keys(headers).find((k) => k.toLowerCase() === 'cookie');
+      if (jarCookies) {
+        if (own) headers[own] = `${headers[own]}; ${jarCookies}`;
+        else headers.Cookie = jarCookies;
+      }
+    }
+    const req: TransportRequest = { url: u.toString(), method: init.method ?? 'GET', headers, body: init.body, timeoutMs: s.timeoutMs, maxBytes: s.maxBytes, signal: init.signal };
+    if (session?.browser) return session.browser.fetch({ ...req, jar: session.jar });
+    return this.transport.request(req);
   }
 
   /** Validate, rate-limit, follow redirects (re-validating each hop). */
@@ -136,6 +170,12 @@ export class Fetcher {
       await this.checkRobots(u, init.signal);
       await this.limiter.acquire(u.host, init.intervalMs ?? this.settings().defaultIntervalMs, init.signal);
       const res = await this.raw(u, { ...init, method, body, headers: { ...(init.headers ?? {}), ...extraHeaders } });
+      if (init.session && !init.session.browser && init.session.jar.store(u.toString(), res.setCookies)) init.session.onChange?.();
+      if (init.session?.browser) {
+        // the browser followed redirects itself and checked every request against the URL policy
+        init.session.onChange?.();
+        return { ...res, url: this.validate(res.url || u.toString(), policy).toString() };
+      }
       if ([301, 302, 303, 307, 308].includes(res.status) && res.headers.location) {
         u = this.validate(new URL(res.headers.location, u).toString(), policy);
         if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === 'POST')) {
@@ -162,9 +202,28 @@ export class Fetcher {
     }
   }
 
+  /** A "verify you are human" page (Cloudflare, DDoS-Guard, CAPTCHA) instead of the content. */
+  private challenge(res: TransportResponse, host: string): FetchError | null {
+    const mitigated = (res.headers['cf-mitigated'] ?? '').toLowerCase() === 'challenge';
+    if (!mitigated && ![403, 429, 503, 200].includes(res.status)) return null;
+    const head = mitigated ? '' : decode(res.body.subarray(0, 30000), res.headers['content-type']);
+    const title = /<title[^>]*>([^<]*)/i.exec(head)?.[1]?.toLowerCase() ?? '';
+    const byTitle = /just a moment|attention required|checking your browser|verify you are human|ddos-guard|are you a robot/.test(title);
+    const byMarkup = /cf-chl-|challenge-platform|cf_chl_opt|g-recaptcha|h-captcha|hcaptcha\.com|challenges\.cloudflare\.com\/turnstile|ddos-guard/.test(head);
+    // an ordinary page (200) is only a challenge when both the title and the markup say so
+    const looks = mitigated || (res.status === 200 ? byTitle && byMarkup : byTitle || byMarkup);
+    if (!looks) return null;
+    return new FetchError(
+      'CHALLENGE',
+      `${host} is showing a "verify you are human" check instead of the page. Folio does not solve these automatically: open the source's "Sign-in & access" section, pass the check yourself in the browser window (or paste your browser's cookies), and Folio will reuse that session.`,
+      res.url,
+      res.status
+    );
+  }
+
   private statusError(status: number, url: string, host: string): FetchError {
     if (status === 401 || status === 403) {
-      return new FetchError('ACCESS_DENIED', `${host} refused access (HTTP ${status}). The page may need a login (add your session cookie in the source's settings if it supports one) or the site blocks automated readers; Folio does not bypass access controls.`, url, status);
+      return new FetchError('ACCESS_DENIED', `${host} refused access (HTTP ${status}). The page may need you to sign in: use the source's "Sign-in & access" section. Folio only uses access your own account has.`, url, status);
     }
     if (status === 429) return new FetchError('RATE_LIMITED', `${host} asked Folio to slow down (HTTP 429). Requests to it are paused for a while; if this keeps happening, give the source a slower rate limit.`, url, status);
     if (status === 404) return new FetchError('HTTP_ERROR', `Page not found on ${host} (HTTP 404). If this happens for every novel, the site has probably changed its URLs and the source needs updating.`, url, status);
@@ -181,7 +240,7 @@ export class Fetcher {
   async fetchText(url: string, init: RequestOptions = {}): Promise<FetchResult> {
     const method = init.method ?? 'GET';
     const key = this.cacheKey(url, init);
-    const cacheable = method === 'GET';
+    const cacheable = method === 'GET' && !init.noStore;
     let cached = cacheable ? this.db.get<any>('SELECT * FROM http_cache WHERE key = ?', key) : undefined;
     let cachedBody = cached ? await this.cachedBody(key) : undefined;
     if (cached && !cachedBody) cached = undefined; // body evicted: treat as a miss
@@ -201,6 +260,8 @@ export class Fetcher {
     if (cached?.last_modified) conditional['If-Modified-Since'] = cached.last_modified;
     const res = await this.exchange(url, init, conditional);
     const host = new URL(res.url).host;
+    const challenge = this.challenge(res, host);
+    if (challenge) throw challenge;
     if (res.status === 304 && cached && cachedBody) {
       this.db.run('UPDATE http_cache SET fetched_at = ? WHERE key = ?', now(), key);
       return { url: cached.final_url, status: 200, headers: cachedHeaders(), text: decode(cachedBody, cached.content_type), fromCache: true };
@@ -224,6 +285,8 @@ export class Fetcher {
   async fetchBinary(url: string, init: RequestOptions = {}): Promise<BinaryResult> {
     const res = await this.exchange(url, { ...init, headers: { Accept: 'image/avif,image/webp,image/*,*/*;q=0.5', ...(init.headers ?? {}) } });
     const host = new URL(res.url).host;
+    const challenge = (res.headers['content-type'] ?? '').startsWith('text/html') ? this.challenge(res, host) : null;
+    if (challenge) throw challenge;
     if (res.status < 200 || res.status >= 300) throw this.statusError(res.status, res.url, host);
     const ct = (res.headers['content-type'] ?? '').split(';')[0].trim();
     if (!/^image\//i.test(ct)) throw new FetchError('UNSUPPORTED_TYPE', `Expected an image but ${host} sent "${ct || 'unknown'}".`, res.url, res.status);

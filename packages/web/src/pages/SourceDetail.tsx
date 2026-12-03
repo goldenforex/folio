@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Compass, Download, FlaskConical, RotateCcw, Save, Trash2, XCircle } from 'lucide-react';
 import { api, type LogEntry, type Source, type TestStep } from '../api';
 import { DiagnosticsView, ErrorBox, Spinner, Switch, TopBar, useConfirm, useErrorToast, useToast } from '../components/ui';
 import { timeAgo } from '../hooks';
 import { SourceIcon } from './Extensions';
+import { SourceAccess } from './SourceAccess';
 
 export default function SourceDetail() {
   const id = decodeURIComponent(useParams().id ?? '');
@@ -14,7 +15,8 @@ export default function SourceDetail() {
   const toast = useToast();
   const onError = useErrorToast();
   const confirm = useConfirm();
-  const [tab, setTab] = useState<'info' | 'logs' | 'definition'>('info');
+  const [params] = useSearchParams();
+  const [tab, setTab] = useState<'info' | 'access' | 'logs' | 'definition'>(params.get('tab') === 'access' ? 'access' : 'info');
   const [query, setQuery] = useState('');
   const q = useQuery({ queryKey: ['source', id], queryFn: () => api.get<Source>(`/sources/${encodeURIComponent(id)}`) });
   const logs = useQuery({ queryKey: ['source-logs', id], queryFn: () => api.get<LogEntry[]>(`/sources/${encodeURIComponent(id)}/logs`), enabled: tab === 'logs' });
@@ -65,6 +67,7 @@ export default function SourceDetail() {
 
       <div className="tabs" style={{ marginTop: 16 }}>
         <button className={tab === 'info' ? 'active' : ''} onClick={() => setTab('info')}>Overview</button>
+        {s.kind === 'declarative' && <button className={tab === 'access' ? 'active' : ''} onClick={() => setTab('access')}>Sign-in &amp; access</button>}
         <button className={tab === 'logs' ? 'active' : ''} onClick={() => setTab('logs')}>Extraction log</button>
         {s.definition && <button className={tab === 'definition' ? 'active' : ''} onClick={() => setTab('definition')}>Definition</button>}
       </div>
@@ -186,6 +189,8 @@ export default function SourceDetail() {
           )}
         </>
       )}
+
+      {tab === 'access' && <SourceAccess source={s} />}
 
       {tab === 'definition' && s.definition && <DefinitionEditor source={s} onSaved={invalidate} />}
     </>

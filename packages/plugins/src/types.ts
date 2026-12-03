@@ -51,6 +51,10 @@ export interface SourceManifest {
   /** Extra hostnames (besides baseUrl's) the source may fetch from, e.g. a CDN or API host. */
   hosts?: string[];
   genres?: Array<{ name: string; value: string }>;
+  /** How the source signs in with the user's account: a form, a script hook, or not at all. */
+  login?: 'form' | 'script';
+  /** Load pages through a real browser by default. */
+  browser?: boolean;
 }
 
 export interface FetchInit {
@@ -59,6 +63,8 @@ export interface FetchInit {
   headers?: Record<string, string>;
   /** Skip the HTTP cache (used by update checks for fresh chapter lists). */
   fresh?: boolean;
+  /** Neither use nor store the HTTP cache (sign-in pages, which set cookies). */
+  noStore?: boolean;
 }
 
 export interface FetchResult {
@@ -77,6 +83,8 @@ export interface SourceContext {
   settings: Record<string, unknown>;
   log(level: 'debug' | 'info' | 'warn' | 'error', message: string): void;
   signal?: AbortSignal;
+  /** Names and domains of the cookies in the source's session (values are not exposed). */
+  cookies?(): Array<{ name: string; domain: string }>;
 }
 
 export interface PagedResult<T> {
@@ -100,12 +108,14 @@ export interface SourcePlugin {
   novel(ctx: SourceContext, url: string): Promise<SourceResult<NovelMetadata>>;
   chapters(ctx: SourceContext, novelUrl: string): Promise<SourceResult<ChapterRef[]>>;
   chapter(ctx: SourceContext, chapterUrl: string, knownTitle?: string): Promise<SourceResult<ChapterContent>>;
+  /** Sign in with the user's own account. Throws SourceError('LOGIN_FAILED') on failure. */
+  login?(ctx: SourceContext, username: string, password: string): Promise<void>;
   /** True when the URL belongs to this source (used to open pasted links). */
   matches(url: string): boolean;
   dispose?(): void;
 }
 
-export type SourceErrorCode = 'UNSUPPORTED' | 'INVALID_DEFINITION' | 'SCRIPT_ERROR' | 'SCRIPT_TIMEOUT';
+export type SourceErrorCode = 'UNSUPPORTED' | 'INVALID_DEFINITION' | 'SCRIPT_ERROR' | 'SCRIPT_TIMEOUT' | 'LOGIN_FAILED';
 
 export class SourceError extends Error {
   constructor(readonly code: SourceErrorCode, message: string) {

@@ -214,4 +214,16 @@ export const MIGRATIONS: string[] = [
   );
   ALTER TABLE http_cache ADD COLUMN headers TEXT;
   `,
+  /* 4: per-source sign-in: cookie jar, the user's own credentials, browser mode */ `
+  CREATE TABLE source_sessions (
+    source_id TEXT PRIMARY KEY,
+    cookies TEXT NOT NULL DEFAULT '[]',
+    user_agent TEXT,
+    method TEXT,
+    username TEXT,
+    password TEXT,
+    browser_mode TEXT,
+    updated_at TEXT NOT NULL
+  );
+  `,
 ];

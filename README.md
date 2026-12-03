@@ -30,10 +30,13 @@ handful of common themes, so most sources are a few lines that extend a ready-ma
 - **Export and backup:** EPUB 3, TXT, HTML and metadata JSON; with
   [Calibre](https://calibre-ebook.com) installed also AZW3, MOBI, PDF, DOCX, FB2 and RTF.
   Gzip backup and merge-restore.
+- **Your accounts and "verify you are human" checks:** sign in to sites with your own account,
+  or in a real browser window where you also pass Cloudflare/CAPTCHA checks yourself; Folio
+  keeps the session per source. Optionally load a site's pages through Chrome or Edge.
 - **Private by default:** one owner password, HttpOnly session cookies, login throttling.
   Without a password Folio only answers on the computer it runs on.
 - **Responsible by design:** SSRF protection, robots.txt, rate limits, timeouts and size caps.
-  Folio never bypasses logins, paywalls, CAPTCHAs or anti-bot systems.
+  Folio never gets around paywalls or logins, and never solves CAPTCHAs or checks for you.
 
 ## Run it on a Windows PC
 
@@ -83,7 +86,9 @@ docker compose up -d --build
 ```
 
 Open `http://<server>:4300/` and sign in. Data lives in the `folio-data` volume. Add Calibre
-for the extra export formats with `docker compose build --build-arg WITH_CALIBRE=1`. If you put
+for the extra export formats with `docker compose build --build-arg WITH_CALIBRE=1`, and
+Chromium for loading pages through a browser with `--build-arg WITH_BROWSER=1` (background
+mode only: a container has no screen for the sign-in window, so paste cookies instead). If you put
 Folio behind a reverse proxy with HTTPS, forward the `Host` header unchanged.
 
 ## Development
@@ -114,7 +119,7 @@ sources, so everything can be tried straight away.
 Environment variables: `FOLIO_PORT` (4300), `FOLIO_HOST` (127.0.0.1; `0.0.0.0` for other
 devices), `FOLIO_DATA_DIR` (`./data`), `FOLIO_PASSWORD` (sets the password at start-up),
 `FOLIO_ALLOWED_HOSTS` (extra Host names), `FOLIO_EBOOK_CONVERT` (path to Calibre's
-`ebook-convert`), `FOLIO_HTTPS_PROXY`, `FOLIO_DEV=1` and `FOLIO_TESTSITE_PORT` (4100).
+`ebook-convert`), `FOLIO_BROWSER` (path to Chrome, Edge or Chromium), `FOLIO_HTTPS_PROXY`, `FOLIO_DEV=1` and `FOLIO_TESTSITE_PORT` (4100).
 
 ## Adding sources
 
@@ -123,6 +128,11 @@ template", fill in its name and address, then **Validate** and **Install**. Run 
 the source's page, and adjust the definition on its **Definition** tab if something is missing.
 For any other site, use **Create from a website** or write a definition by hand: see
 [docs/PLUGIN_GUIDE.md](docs/PLUGIN_GUIDE.md).
+
+If a site needs your account or shows a "verify you are human" check, open the source's
+**Sign-in & access** tab: sign in with your username and password, open a browser window on
+the PC to sign in or pass the check yourself, or paste cookies from your browser. For sites
+behind Cloudflare, also set "Load pages through a real browser" there.
 
 ## Technology
 
@@ -166,6 +176,7 @@ folio/
 
 Use Folio with public content and with sites you are allowed to read. Exports and downloads are
 for content you may keep or reproduce. The fetcher identifies itself, respects robots.txt by
-default, spaces requests per site and backs off on HTTP 429 and 503. Access-control responses
-(401 and 403), locked chapters and CAPTCHA or anti-bot pages are reported as errors, never worked
-around.
+default, spaces requests per site and backs off on HTTP 429 and 503. Folio only uses access
+your own account has: it signs in with your credentials or the session you created, and
+"verify you are human" checks are passed by you, never solved automatically. The controlled
+browser runs as itself (no disguise) and cannot reach your local network.

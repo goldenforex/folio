@@ -1,0 +1,124 @@
+{
+  "schema": "folio-source/1",
+  "id": "folio.testsite.members",
+  "name": "Moonlit Members (test site)",
+  "baseUrl": "http://127.0.0.1:4100/members",
+  "lang": "en",
+  "version": "1.0.0",
+  "description": "The WordPress-style layout behind a sign-in form (user \"reader\", password \"correct-horse\"). Shows the login block.",
+  "rateLimit": {
+    "requests": 8,
+    "perSeconds": 1
+  },
+  "search": {
+    "url": "{baseUrl}/?s={query}&post_type=wp-manga",
+    "list": ".c-tabs-item__content",
+    "link": ".post-title a@href",
+    "title": ".post-title a",
+    "cover": ".tab-thumb img@src",
+    "author": ".mg_author .summary-content"
+  },
+  "popular": {
+    "url": "{baseUrl}/novels/?m_orderby=views&page={page}",
+    "list": ".page-item-detail",
+    "link": ".post-title a@href",
+    "title": ".post-title a",
+    "cover": ".item-thumb img@src",
+    "latestChapter": ".chapter a",
+    "next": ".wp-pagenavi a.nextpostslink@href"
+  },
+  "latest": {
+    "url": "{baseUrl}/novels/?m_orderby=latest&page={page}",
+    "list": ".page-item-detail",
+    "link": ".post-title a@href",
+    "title": ".post-title a",
+    "cover": ".item-thumb img@src",
+    "latestChapter": ".chapter a",
+    "next": ".wp-pagenavi a.nextpostslink@href"
+  },
+  "genres": {
+    "url": "{baseUrl}/novel-genre/{genre}/?page={page}",
+    "options": [
+      {
+        "name": "Fantasy",
+        "value": "fantasy"
+      },
+      {
+        "name": "Mystery",
+        "value": "mystery"
+      },
+      {
+        "name": "Adventure",
+        "value": "adventure"
+      },
+      {
+        "name": "Romance",
+        "value": "romance"
+      },
+      {
+        "name": "Steampunk",
+        "value": "steampunk"
+      },
+      {
+        "name": "Slice of Life",
+        "value": "slice-of-life"
+      }
+    ],
+    "list": ".page-item-detail",
+    "link": ".post-title a@href",
+    "title": ".post-title a",
+    "cover": ".item-thumb img@src"
+  },
+  "novel": {
+    "title": ".post-title h1",
+    "author": ".author-content a",
+    "cover": ".summary_image img@src",
+    "description": ".summary__content",
+    "genres": {
+      "select": ".genres-content a",
+      "all": true
+    },
+    "tags": {
+      "select": ".tags-content a",
+      "all": true
+    },
+    "status": ".post-status .summary-content",
+    "altTitles": {
+      "select": "xpath://h5[contains(., 'Alternative')]/../following-sibling::div[1]",
+      "split": ";"
+    },
+    "statusMap": {
+      "on hold": "hiatus"
+    }
+  },
+  "chapterList": {
+    "list": "li.wp-manga-chapter",
+    "url": "a@href",
+    "title": "a",
+    "date": ".chapter-release-date",
+    "order": "desc"
+  },
+  "chapter": {
+    "content": ".reading-content .text-left",
+    "title": ".reading-content h3",
+    "remove": [
+      ".code-block"
+    ],
+    "filters": [
+      "^Read the latest chapters at"
+    ],
+    "next": "a.next_page@href",
+    "prev": "a.prev_page@href"
+  },
+  "login": {
+    "url": "{baseUrl}/wp-login.php",
+    "form": "#loginform",
+    "usernameField": "log",
+    "passwordField": "pwd",
+    "fields": {
+      "rememberme": "forever"
+    },
+    "successCookie": "^wordpress_logged_in_",
+    "failureText": "password you entered"
+  }
+}

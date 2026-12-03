@@ -49,7 +49,7 @@ if (process.env.FOLIO_DEV === '1') {
   const allow = `127.0.0.1:${testPort}`;
   const net = folio.settings.get().network;
   if (!net.allowedPrivateHosts.includes(allow)) folio.settings.update({ network: { allowedPrivateHosts: [...net.allowedPrivateHosts, allow] } });
-  for (const id of ['folio.testsite.classic', 'folio.testsite.modern', 'folio.testsite.archive']) {
+  for (const id of ['folio.testsite.classic', 'folio.testsite.modern', 'folio.testsite.archive', 'folio.testsite.members', 'folio.testsite.guarded']) {
     if (!folio.sources.info(id)) {
       try {
         await folio.sources.installFromRepository('bundled', id);

@@ -19,6 +19,8 @@ export interface TransportResponse {
   /** Lower-cased header names. */
   headers: Record<string, string>;
   body: Uint8Array;
+  /** Each Set-Cookie header separately (they cannot be joined with commas). */
+  setCookies?: string[];
 }
 
 export interface Transport {

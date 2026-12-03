@@ -5,6 +5,10 @@
  *   /modern/   Next.js-style app: JSON-LD, paginated TOC, chapters only in __NEXT_DATA__, JSON search API
  *   /archive/  2000s table layout: <br> text, Chinese chapter numbering, POST search,
  *              separate TOC page, chapters split over two pages
+ *   /members/  the /classic/ theme behind a WordPress sign-in form (user "reader",
+ *              password "correct-horse"); POST /admin/expire-sessions signs everyone out
+ *   /guarded/  the /classic/ theme behind a Cloudflare-style "verify you are human" page that
+ *              a person passes by pressing a button
  *
  * It exists so that the bundled source plugins have a real, authorised website to run against
  * in development and in the automated tests.
@@ -27,6 +31,67 @@ export interface SiteState {
   extra: Record<string, number>;
   /** Count of requests per path, for tests. */
   hits: Record<string, number>;
+  /** Signed-in session tokens of /members/. */
+  memberTokens: string[];
+  /** Tokens of people who passed the /guarded/ check. */
+  guardTokens: string[];
+}
+
+export const MEMBER_LOGIN = { username: 'reader', password: 'correct-horse' };
+
+function cookiesOf(header: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const part of header.split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+  }
+  return out;
+}
+
+const token = () => createHash('sha1').update(String(Math.random()) + Date.now()).digest('hex').slice(0, 24);
+
+function members(method: string, path: string, q: URLSearchParams, body: string, base: string, st: SiteState, cookie: Record<string, string>): SiteResponse {
+  if (path === '/wp-login.php') {
+    const form = (error = '') => html(`<!DOCTYPE html><html><head><title>Log In &lsaquo; Moonlit Members</title></head><body class="login">
+${error ? `<div id="login_error"><strong>Error:</strong> ${error}</div>` : ''}
+<form name="loginform" id="loginform" action="${base}/wp-login.php" method="post">
+<p><label for="user_login">Username or Email Address</label><input type="text" name="log" id="user_login"></p>
+<p><label for="user_pass">Password</label><input type="password" name="pwd" id="user_pass"></p>
+<p class="forgetmenot"><input name="rememberme" type="checkbox" id="rememberme" value="forever"> <label for="rememberme">Remember Me</label></p>
+<p class="submit"><input type="submit" name="wp-submit" id="wp-submit" value="Log In"><input type="hidden" name="redirect_to" value="${base}/"><input type="hidden" name="testcookie" value="1"></p>
+</form></body></html>`, { 'Set-Cookie': 'wordpress_test_cookie=WP%20Cookie%20check; path=/' });
+    if (method !== 'POST') return form();
+    const f = new URLSearchParams(body);
+    if (!cookie.wordpress_test_cookie) return form('Cookies are blocked or not supported by your browser.');
+    if (f.get('log') !== MEMBER_LOGIN.username || f.get('pwd') !== MEMBER_LOGIN.password) return form('The password you entered for the username is incorrect.');
+    const t = token();
+    st.memberTokens.push(t);
+    return { status: 302, type: 'text/html', body: '', headers: { Location: f.get('redirect_to') || `${base}/`, 'Set-Cookie': `wordpress_logged_in_5f3a=${MEMBER_LOGIN.username}%7C${t}; path=/members; HttpOnly` } };
+  }
+  const t = decodeURIComponent(cookie.wordpress_logged_in_5f3a ?? '').split('|')[1];
+  if (!t || !st.memberTokens.includes(t)) {
+    return { status: 403, type: 'text/html; charset=utf-8', body: `<!DOCTYPE html><html><head><title>Members only</title></head><body><p>Please <a href="${base}/wp-login.php">log in</a> to read this page.</p></body></html>` };
+  }
+  return classic(path, q, base, st);
+}
+
+function guarded(path: string, q: URLSearchParams, base: string, st: SiteState, cookie: Record<string, string>): SiteResponse {
+  if (path === '/__pass') {
+    const t = token();
+    st.guardTokens.push(t);
+    return { status: 302, type: 'text/html', body: '', headers: { Location: q.get('back') || `${base}/`, 'Set-Cookie': `guard_clearance=${t}; path=/guarded; Max-Age=3600` } };
+  }
+  if (!cookie.guard_clearance || !st.guardTokens.includes(cookie.guard_clearance)) {
+    return {
+      status: 403,
+      type: 'text/html; charset=utf-8',
+      headers: { 'cf-mitigated': 'challenge' },
+      body: `<!DOCTYPE html><html><head><title>Just a moment...</title></head><body><div id="challenge-platform"><h1>Verify you are human</h1>
+<p>This test page stands in for a Cloudflare check. A person passes it by pressing the button.</p>
+<form action="${base}/__pass" method="get"><input type="hidden" name="back" value="${base}${path}"><button id="human" type="submit">I am human</button></form></div></body></html>`,
+    };
+  }
+  return classic(path, q, base, st);
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -323,8 +388,8 @@ function archive(path: string, q: URLSearchParams, body: string, method: string,
 
 /* ----------------------------------------------------------------------------------------- */
 
-function html(body: string): SiteResponse {
-  return { status: 200, type: 'text/html; charset=utf-8', body };
+function html(body: string, headers?: Record<string, string>): SiteResponse {
+  return { status: 200, type: 'text/html; charset=utf-8', body, headers };
 }
 
 function notFound(): SiteResponse {
@@ -332,11 +397,11 @@ function notFound(): SiteResponse {
 }
 
 export function createState(): SiteState {
-  return { extra: {}, hits: {} };
+  return { extra: {}, hits: {}, memberTokens: [], guardTokens: [] };
 }
 
 /** Route a request. `origin` is e.g. "http://127.0.0.1:4100". */
-export function handle(method: string, rawUrl: string, body: string, origin: string, state: SiteState): SiteResponse {
+export function handle(method: string, rawUrl: string, body: string, origin: string, state: SiteState, cookieHeader = ''): SiteResponse {
   const u = new URL(rawUrl, origin);
   const p = u.pathname;
   state.hits[p] = (state.hits[p] ?? 0) + 1;
@@ -364,6 +429,12 @@ export function handle(method: string, rawUrl: string, body: string, origin: str
     if (!name.startsWith('testsite-') || !existsSync(join(dir, name))) return notFound();
     return { status: 200, type: 'text/plain; charset=utf-8', body: readFileSync(join(dir, name), 'utf8').replaceAll('http://127.0.0.1:4100', origin) };
   }
+  if (p === '/admin/expire-sessions' && method === 'POST') {
+    state.memberTokens.length = 0;
+    state.guardTokens.length = 0;
+    return { status: 200, type: 'application/json', body: '{"ok":true}' };
+  }
+  if (p === '/redirect') return { status: 302, type: 'text/html', body: '', headers: { Location: u.searchParams.get('to') ?? '/' } };
   if (p === '/admin/state') return { status: 200, type: 'application/json', body: JSON.stringify(state) };
   const cov = /^\/(?:classic|modern|archive)\/static\/covers\/([\w-]+)\.svg$/.exec(p);
   if (cov) {
@@ -373,10 +444,13 @@ export function handle(method: string, rawUrl: string, body: string, origin: str
   if (p === '/' || p === '') {
     return html(`<!doctype html><html><head><title>Folio test site</title></head><body style="font-family:sans-serif;max-width:640px;margin:40px auto">
 <h1>Folio test site</h1><p>An authorised local website used to develop and test Folio's source plugins. Three layouts serve the same catalogue:</p>
-<ul><li><a href="/classic/">Moonlit Library</a>: WordPress-style theme</li><li><a href="/modern/book/ashes-of-aurelia">Quillhaven</a>: JavaScript app with JSON-LD and embedded JSON</li><li><a href="/archive/">青云书阁</a>: classic table layout, chapters split over two pages</li></ul></body></html>`);
+<ul><li><a href="/classic/">Moonlit Library</a>: WordPress-style theme</li><li><a href="/modern/book/ashes-of-aurelia">Quillhaven</a>: JavaScript app with JSON-LD and embedded JSON</li><li><a href="/archive/">青云书阁</a>: classic table layout, chapters split over two pages</li>
+<li><a href="/members/wp-login.php">Moonlit Members</a>: sign-in required (reader / correct-horse)</li><li><a href="/guarded/">Moonlit Guarded</a>: behind a "verify you are human" check</li></ul></body></html>`);
   }
   const base = `${origin}/${p.split('/')[1]}`;
   if (p.startsWith('/classic/')) return classic(p.slice('/classic'.length), u.searchParams, base, state);
+  if (p.startsWith('/members/')) return members(method, p.slice('/members'.length), u.searchParams, body, base, state, cookiesOf(cookieHeader));
+  if (p.startsWith('/guarded/')) return guarded(p.slice('/guarded'.length), u.searchParams, base, state, cookiesOf(cookieHeader));
   if (p === '/modern' || p.startsWith('/modern/')) return modern(p.slice('/modern'.length) || '/', u.searchParams, base, state);
   if (p.startsWith('/archive/')) return archive(p.slice('/archive'.length), u.searchParams, body, method, state);
   return notFound();

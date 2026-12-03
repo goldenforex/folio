@@ -268,7 +268,7 @@ export function detectBlocked(page: Page): { code: 'BLOCKED' | 'JS_REQUIRED'; re
     /just a moment|attention required|access denied|ddos-guard|checking your browser|verify you are human/.test(title) ||
     /cf-chl-|challenge-platform|cf_chl_opt|g-recaptcha|h-captcha|hcaptcha\.com|turnstile/.test(html)
   ) {
-    return { code: 'BLOCKED', reason: 'The site answered with an anti-bot or CAPTCHA challenge. Folio does not bypass these protections.' };
+    return { code: 'BLOCKED', reason: 'The site answered with a "verify you are human" check instead of the chapter. Folio does not solve these automatically: pass it yourself in the source\'s "Sign-in & access" section, and Folio will reuse that session.' };
   }
   const scripts = page.document.querySelectorAll('script').length;
   if (page.bodyTextLength < 200 && scripts >= 3 && page.document.querySelector('#root, #app, #__next, #__nuxt, [data-reactroot]')) {

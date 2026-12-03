@@ -19,6 +19,7 @@ import { UpdateService } from './services/updates';
 import { DiscoveryService } from './services/discovery';
 import { ImageService } from './services/images';
 import { ExportService, type EbookConverter } from './services/export';
+import type { BrowserDriver } from './net/browser';
 import { BackupService } from './services/backup';
 
 export interface FolioPlatform {
@@ -29,6 +30,8 @@ export interface FolioPlatform {
   bundled?: BundledRepository | null;
   /** Start background workers (downloads, scheduled updates). Default true. */
   background?: boolean;
+  /** A real browser for interactive sign-in and browser mode (optional). */
+  browser?: BrowserDriver | null;
   /** Converts EPUB exports to other formats (optional). */
   converter?: EbookConverter | null;
   /** Extra cleanup (e.g. flushing a database snapshot). */
@@ -54,7 +57,7 @@ export function createFolioCore(p: FolioPlatform) {
       userAgent: n.userAgent,
     };
   });
-  const sources = new SourceManager(db, fetcher, events, p.bundled ?? null);
+  const sources = new SourceManager(db, fetcher, events, p.bundled ?? null, p.browser ?? null);
   const novels = new NovelService(db, sources, events);
   const library = new LibraryService(db, events);
   const content = new ContentService(db, novels, sources, settings, blobs);
@@ -96,6 +99,7 @@ export function createFolioCore(p: FolioPlatform) {
     async close() {
       updates.stop();
       downloads.stop();
+      await sources.closeBrowser();
       await fetcher.close();
       await p.onClose?.();
       db.close();

@@ -4,6 +4,7 @@ import { createState, etagOf, handle, type SiteState } from './site';
 
 export { NOVELS } from './content';
 export type { SiteState } from './site';
+export { MEMBER_LOGIN } from './site';
 
 export interface RunningTestSite {
   server: Server;
@@ -34,7 +35,7 @@ export function startTestSite(port = 4100, host = '127.0.0.1'): Promise<RunningT
       }
       let r;
       try {
-        r = handle(req.method ?? 'GET', req.url ?? '/', Buffer.concat(chunks).toString('utf8'), origin, state);
+        r = handle(req.method ?? 'GET', req.url ?? '/', Buffer.concat(chunks).toString('utf8'), origin, state, req.headers.cookie ?? '');
       } catch (e) {
         r = { status: 500, type: 'text/plain', body: String((e as Error).stack) };
       }

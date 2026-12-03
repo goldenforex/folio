@@ -20,6 +20,16 @@ export interface SourceTemplate {
   definition: Partial<SourceDefinition>;
 }
 
+/** WordPress's standard sign-in form, used by the WordPress-based themes. */
+const WP_LOGIN = {
+  url: '{baseUrl}/wp-login.php',
+  form: '#loginform',
+  usernameField: 'log',
+  passwordField: 'pwd',
+  fields: { rememberme: 'forever', testcookie: '1' },
+  successCookie: '^wordpress_logged_in_',
+};
+
 /** Normalises a chapter anchor list in scripts. */
 const COMMON = `
 function __anchors(els) {
@@ -38,6 +48,7 @@ const madara: SourceTemplate = {
   description: 'WordPress sites on the Madara theme (".wp-manga-chapter" chapter lists, "/ajax/chapters/").',
   params: { chapterListSelector: 'li.wp-manga-chapter a', listPath: 'novel', bodyFromParagraphs: false },
   definition: {
+    login: WP_LOGIN,
     search: {
       url: '{baseUrl}/?s={query}&post_type=wp-manga&op=&author=&artist=&release=&adult=',
       list: '.c-tabs-item__content',
@@ -289,6 +300,7 @@ const mangastream: SourceTemplate = {
   description: 'WordPress "MangaStream"-family themes used by many novel sites (".eplister" chapter lists).',
   params: {},
   definition: {
+    login: WP_LOGIN,
     search: {
       url: '{baseUrl}/?s={query}',
       list: ['.listupd > article', '.listupd .bsx'],
@@ -327,6 +339,7 @@ const wpcategory: SourceTemplate = {
   description: 'WordPress sites where a novel is a category and each chapter a post; read through the WordPress REST API.',
   params: { apiRoot: 'wp-json/wp/v2', novelUrlPattern: '/category/([^/?#]+)', postsPerPage: 100, landingLinkSelector: 'a.btn[href]' },
   definition: {
+    login: WP_LOGIN,
     chapterList: { order: 'asc' },
     chapter: { content: ['.entry-content', 'article .post-content', 'article'] },
     script: `

@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, BookOpen, CheckCircle2, Info, X } from 'lucide-react';
+import { AlertTriangle, BookOpen, CheckCircle2, Info, KeyRound, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { ApiError, useImage, type Diagnostics } from '../api';
 
@@ -165,9 +165,21 @@ export function DiagnosticsView({ diagnostics, open }: { diagnostics?: Diagnosti
   );
 }
 
+/** Errors the user can fix by signing in or passing a "verify you are human" check. */
+const ACCESS_CODES = new Set(['CHALLENGE', 'BLOCKED', 'ACCESS_DENIED', 'BROWSER_UNAVAILABLE']);
+
+function AccessLink({ sourceId, challenge }: { sourceId: string; challenge: boolean }) {
+  const nav = useNavigate();
+  return (
+    <button className="btn sm primary" onClick={() => nav(`/extensions/${encodeURIComponent(sourceId)}?tab=access`)}>
+      <KeyRound size={16} /> {challenge ? 'Pass the check yourself' : 'Sign in'}
+    </button>
+  );
+}
+
 export function ErrorBox({ error, action, title }: { error: unknown; action?: ReactNode; title?: string }) {
   if (!error) return null;
-  const e = error as ApiError & { code?: string; diagnostics?: Diagnostics };
+  const e = error as ApiError & { code?: string; diagnostics?: Diagnostics; sourceId?: string };
   return (
     <div className="error-box">
       <div className="head">
@@ -181,7 +193,12 @@ export function ErrorBox({ error, action, title }: { error: unknown; action?: Re
         </div>
       </div>
       <DiagnosticsView diagnostics={e.diagnostics} />
-      {action && <div style={{ marginTop: 12 }}>{action}</div>}
+      {(action || (e.sourceId && ACCESS_CODES.has(e.code ?? ''))) && (
+        <div className="inline" style={{ marginTop: 12 }}>
+          {e.sourceId && ACCESS_CODES.has(e.code ?? '') && <AccessLink sourceId={e.sourceId} challenge={e.code === 'CHALLENGE' || e.code === 'BLOCKED'} />}
+          {action}
+        </div>
+      )}
     </div>
   );
 }

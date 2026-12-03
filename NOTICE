@@ -19,8 +19,10 @@ Because of this, if you distribute Folio (or a modified version of it) to other 
 distribution must comply with the GPL-3.0, which includes making the corresponding source code
 available under the same licence. Running Folio for yourself does not trigger these terms.
 
-Folio does not include lightnovel-crawler's browser impersonation, Cloudflare/CAPTCHA solving
-or login features.
+Folio's sign-in, browser-window and browser-mode features follow lightnovel-crawler's ideas
+but work differently: Folio signs in only with the user's own credentials, the user passes any
+"verify you are human" check themselves, and the controlled browser is never disguised (no
+fingerprint spoofing, no automated CAPTCHA solving).
 
 Third-party packages
 --------------------

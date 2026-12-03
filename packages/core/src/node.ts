@@ -4,12 +4,14 @@
  * the tests.
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
+import { tmpdir } from 'node:os';
 import { openNodeDatabase } from './db/node-sqlite';
 import { DbBlobStore } from './storage/blobs';
 import { NodeTransport } from './net/node-transport';
 import { createFolioCore, type Folio } from './app';
 import { CalibreConverter } from './calibre';
+import { PlaywrightBrowserDriver } from './browser';
 import type { BundledRepository } from './services/sources';
 
 export interface FolioOptions {
@@ -35,6 +37,8 @@ export function directoryRepository(dir: string): BundledRepository {
 
 export function createFolio(opts: FolioOptions = {}): Folio {
   const dbPath = opts.dbPath ?? join(opts.dataDir ?? join(process.cwd(), 'data'), 'folio.db');
+  // browser profiles live next to the database (or in a temp folder for in-memory databases)
+  const profilesDir = opts.dataDir ? join(opts.dataDir, 'browser') : dbPath === ':memory:' ? join(tmpdir(), `folio-browser-${process.pid}`) : join(dirname(dbPath), 'browser');
   const db = openNodeDatabase(dbPath);
   return createFolioCore({
     db,
@@ -43,6 +47,7 @@ export function createFolio(opts: FolioOptions = {}): Folio {
     bundled: opts.sourcesDir ? directoryRepository(opts.sourcesDir) : null,
     background: opts.background,
     converter: new CalibreConverter(),
+    browser: new PlaywrightBrowserDriver({ profilesDir }),
   });
 }
 
@@ -50,3 +55,4 @@ export * from './index';
 export { openNodeDatabase, NodeSqliteDriver } from './db/node-sqlite';
 export { NodeTransport } from './net/node-transport';
 export { CalibreConverter } from './calibre';
+export { PlaywrightBrowserDriver } from './browser';

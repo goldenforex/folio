@@ -6,6 +6,8 @@ export type FetchErrorCode =
   | 'TOO_LARGE'
   | 'HTTP_ERROR'
   | 'ACCESS_DENIED'
+  | 'CHALLENGE'
+  | 'BROWSER_UNAVAILABLE'
   | 'RATE_LIMITED'
   | 'NETWORK'
   | 'UNSUPPORTED_TYPE'

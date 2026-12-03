@@ -75,6 +75,8 @@ export function manifestFromDefinition(def: SourceDefinition, hooks?: ReadonlySe
     rateLimit: def.rateLimit,
     hosts: def.hosts,
     genres: def.genres?.options,
+    login: has('login') ? 'script' : def.login ? 'form' : undefined,
+    browser: def.browser || undefined,
   };
 }
 
@@ -206,6 +208,59 @@ export class DeclarativeSource implements SourcePlugin {
     } finally {
       page.dispose();
     }
+  }
+
+  /**
+   * Sign in with the user's own account: a `login` script hook, or the definition's login form.
+   * Cookies the site sets go into the source's session (handled by the host's fetcher).
+   */
+  async login(ctx: SourceContext, username: string, password: string): Promise<void> {
+    const c = this.wrap(ctx);
+    if (this.sandbox?.has('login')) {
+      const ok = await this.sandbox.callAsync<unknown>('login', c, null, username, password);
+      if (ok === false) throw new SourceError('LOGIN_FAILED', `${this.manifest.name} did not accept that username and password.`);
+      return;
+    }
+    const l = this.definition.login;
+    if (!l) throw new SourceError('UNSUPPORTED', `${this.manifest.name} has no sign-in form. Sign in through the browser window or paste your cookies instead.`);
+    const vars = { baseUrl: this.definition.baseUrl, settings: ctx.settings };
+    const loginUrl = fillTemplate(l.url, vars, false);
+    const first = await c.fetch(loginUrl, { fresh: true, noStore: true });
+    const fields: Record<string, string> = {};
+    let action = l.action ? fillTemplate(l.action, vars, false) : first.url;
+    if (l.form) {
+      const page = ctx.engine.parse(first.text, first.url);
+      try {
+        const form = page.document.querySelector(l.form);
+        if (!form) throw new SourceError('LOGIN_FAILED', `The sign-in page of ${this.manifest.name} has no form matching "${l.form}". The site may have changed; check the source's login settings.`);
+        for (const input of Array.from(form.querySelectorAll('input[name], select[name], textarea[name]'))) {
+          const type = (input.getAttribute('type') ?? '').toLowerCase();
+          if (type === 'checkbox' || type === 'radio') {
+            if (input.hasAttribute('checked')) fields[input.getAttribute('name')!] = input.getAttribute('value') ?? 'on';
+          } else if (type !== 'submit' && type !== 'button' && type !== 'image') fields[input.getAttribute('name')!] = (input as HTMLInputElement).getAttribute('value') ?? '';
+        }
+        const a = form.getAttribute('action');
+        if (a && !l.action) action = new URL(a, first.url).toString();
+      } finally {
+        page.dispose();
+      }
+    }
+    Object.assign(fields, l.fields ?? {});
+    fields[l.usernameField ?? 'username'] = username;
+    fields[l.passwordField ?? 'password'] = password;
+    const body = Object.entries(fields).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
+    let res;
+    try {
+      res = await c.fetch(action, { method: 'POST', body, fresh: true, noStore: true, headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: first.url } });
+    } catch (e: any) {
+      if (e?.code === 'ACCESS_DENIED') throw new SourceError('LOGIN_FAILED', `${this.manifest.name} did not accept that username and password.`);
+      throw e;
+    }
+    if (l.failureText && new RegExp(l.failureText, 'i').test(res.text)) throw new SourceError('LOGIN_FAILED', `${this.manifest.name} did not accept that username and password.`);
+    const cookieOk = l.successCookie ? (ctx.cookies?.() ?? []).some((k) => new RegExp(l.successCookie!).test(k.name)) : undefined;
+    const textOk = l.successText ? new RegExp(l.successText, 'i').test(res.text) : undefined;
+    if (cookieOk === false && textOk !== true) throw new SourceError('LOGIN_FAILED', `${this.manifest.name} did not sign you in (no session cookie was set). Check the username and password.`);
+    if (textOk === false && cookieOk !== true) throw new SourceError('LOGIN_FAILED', `${this.manifest.name} did not confirm the sign-in. Check the username and password.`);
   }
 
   async search(ctx: SourceContext, query: string, page: number): Promise<PagedResult<NovelSummary>> {

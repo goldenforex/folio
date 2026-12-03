@@ -11,6 +11,9 @@ export type { Transport, TransportRequest, TransportResponse } from './net/trans
 export { validateUrl, isPrivateAddress, isIP, UrlPolicyError } from './net/ssrf';
 export { parseRobots, isAllowedByRobots } from './net/robots';
 export { RateLimiter } from './net/ratelimit';
+export { CookieJar, parseSetCookie, importCookies, type Cookie } from './net/cookies';
+export type { BrowserDriver, BrowserMode, BrowserAvailability, InteractiveWindow } from './net/browser';
+export { SessionService, type SessionInfo } from './services/sessions';
 export { SettingsService, DEFAULT_SETTINGS, type AppSettings } from './services/settings';
 export { SourceManager, SourceCallError, type InstalledSource, type TestStep, type BundledRepository } from './services/sources';
 export { AutoSource, AUTO_SOURCE_ID } from './services/auto-source';

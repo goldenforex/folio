@@ -15,6 +15,12 @@ WORKDIR /app
 ARG WITH_CALIBRE=0
 RUN if [ "$WITH_CALIBRE" = "1" ]; then apt-get update && apt-get install -y --no-install-recommends calibre && rm -rf /var/lib/apt/lists/*; fi
 
+# Chromium lets sources load pages through a real browser (background mode; a container has no
+# screen for the sign-in window). Optional: build with --build-arg WITH_BROWSER=1 (~300 MB).
+ARG WITH_BROWSER=0
+RUN if [ "$WITH_BROWSER" = "1" ]; then apt-get update && apt-get install -y --no-install-recommends chromium fonts-noto-cjk && rm -rf /var/lib/apt/lists/*; fi
+ENV FOLIO_BROWSER=/usr/bin/chromium
+
 COPY package.json package-lock.json ./
 COPY packages/engine/package.json packages/engine/
 COPY packages/plugins/package.json packages/plugins/

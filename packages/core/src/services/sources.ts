@@ -35,7 +35,9 @@ import {
 } from '@folio/plugins';
 import { Database, json, now } from '../db/database';
 import { EventBus } from '../events';
-import { Fetcher, FetchError } from '../net/fetcher';
+import { Fetcher, FetchError, type RequestSession } from '../net/fetcher';
+import type { BrowserAvailability, BrowserDriver, BrowserMode, InteractiveWindow } from '../net/browser';
+import { SessionService, type SessionInfo } from './sessions';
 import { AutoSource, AUTO_SOURCE_ID } from './auto-source';
 
 /** Read-only access to the repository that ships with the app (files on disk, or bundled assets). */
@@ -99,6 +101,8 @@ export interface CallOptions {
   timeoutMs?: number;
   /** Bypass the HTTP cache TTL (conditional request) for this call. */
   fresh?: boolean;
+  /** Internal: already retried after signing in again. */
+  noRelogin?: boolean;
 }
 
 function registrableHost(h: string): string {
@@ -111,14 +115,140 @@ export class SourceManager {
   private loadErrors = new Map<string, string>();
   private loading = new Map<string, Promise<SourcePlugin>>();
   private builtins = new Map<string, SourcePlugin>();
+  private windows = new Map<string, InteractiveWindow>();
+  private browserCheck: { at: number; value: Promise<BrowserAvailability> } | null = null;
+  readonly sessions: SessionService;
 
   constructor(
     private readonly db: Database,
     private readonly fetcher: Fetcher,
     private readonly events: EventBus,
-    private readonly bundled: BundledRepository | null
+    private readonly bundled: BundledRepository | null,
+    private readonly browser: BrowserDriver | null = null
   ) {
+    this.sessions = new SessionService(db);
     this.registerBuiltin(new AutoSource());
+  }
+
+  /* ------------------------------------------------------------------------------------- */
+  /* Sign-in, sessions and browser mode                                                     */
+  /* ------------------------------------------------------------------------------------- */
+
+  /** Whether a real browser is available (cached for a minute). */
+  browserAvailability(): Promise<BrowserAvailability> {
+    if (!this.browser) return Promise.resolve({ headless: false, visible: false, detail: 'Browser features are not available in this version of Folio.' });
+    if (!this.browserCheck || Date.now() - this.browserCheck.at > 60_000) this.browserCheck = { at: Date.now(), value: this.browser.availability() };
+    return this.browserCheck.value;
+  }
+
+  /** The browser mode in effect: the user's choice, else the definition's default (when a browser exists). */
+  private async effectiveBrowserMode(id: string, plugin: SourcePlugin): Promise<BrowserMode> {
+    if (plugin.manifest.kind !== 'declarative') return 'off';
+    const chosen = this.sessions.browserMode(id);
+    if (chosen) return chosen;
+    if (!plugin.manifest.browser) return 'off';
+    return (await this.browserAvailability()).headless ? 'headless' : 'off';
+  }
+
+  async session(id: string): Promise<SessionInfo & { login: 'form' | 'script' | null; browserDefault: boolean; effectiveBrowserMode: BrowserMode; windowOpen: boolean; browser: BrowserAvailability }> {
+    const plugin = await this.get(id);
+    return {
+      ...this.sessions.info(id),
+      login: plugin.manifest.login ?? null,
+      browserDefault: !!plugin.manifest.browser,
+      effectiveBrowserMode: await this.effectiveBrowserMode(id, plugin),
+      windowOpen: !!this.windows.get(id)?.isOpen,
+      browser: await this.browserAvailability(),
+    };
+  }
+
+  /** Sign in with the user's own account. `remember` stores the credentials for automatic re-sign-in. */
+  async login(id: string, username: string, password: string, remember: boolean): Promise<SessionInfo> {
+    if (!username || !password) throw new SourceCallError(id, 'login', 'LOGIN_FAILED', 'Enter your username and password.');
+    await this.call(id, 'login', null, async (p, ctx) => {
+      if (!p.login) throw new SourceError('UNSUPPORTED', `${p.manifest.name} has no sign-in form. Use the browser window or paste your cookies instead.`);
+      await p.login(ctx, username, password);
+    }, { fresh: true, noRelogin: true });
+    this.sessions.signedIn(id, username, remember ? password : null);
+    this.events.emit({ type: 'source-changed', sourceId: id });
+    return this.sessions.info(id);
+  }
+
+  importCookies(id: string, text: string, userAgent?: string | null): SessionInfo {
+    const info = this.info(id);
+    if (!info) throw new SourceCallError(id, 'session', 'NOT_FOUND', `Source ${id} is not installed.`);
+    const host = info.baseUrl ? new URL(info.baseUrl).hostname : 'localhost';
+    this.sessions.importText(id, text, host, userAgent);
+    this.events.emit({ type: 'source-changed', sourceId: id });
+    return this.sessions.info(id);
+  }
+
+  signOut(id: string): void {
+    this.sessions.signOut(id);
+    this.events.emit({ type: 'source-changed', sourceId: id });
+  }
+
+  setBrowserMode(id: string, mode: BrowserMode | null): void {
+    if (mode !== null && !['off', 'headless', 'visible'].includes(mode)) throw new SourceCallError(id, 'session', 'INVALID', 'Browser mode must be off, headless or visible.');
+    this.sessions.setBrowserMode(id, mode);
+    this.events.emit({ type: 'source-changed', sourceId: id });
+  }
+
+  /**
+   * Open a browser window on the computer running Folio, at the site's sign-in page (or `url`),
+   * for the user to sign in or pass a "verify you are human" check themselves. The session is
+   * saved continuously and when the window closes.
+   */
+  async openWindow(id: string, url?: string): Promise<void> {
+    if (!this.browser) throw new SourceCallError(id, 'session', 'BROWSER_UNAVAILABLE', 'Browser features are not available.');
+    const plugin = await this.get(id);
+    const m = plugin.manifest;
+    if (m.kind !== 'declarative') throw new SourceCallError(id, 'session', 'UNSUPPORTED', 'Sign-in is available for installed sources only.');
+    this.windows.get(id)?.cancel();
+    const def = (plugin as DeclarativeSource).definition;
+    const target = url || (def?.login?.url ? def.login.url.replace(/\{baseUrl\}/g, m.baseUrl.replace(/\/$/, '')) : m.baseUrl.replace(/\/?$/, '/'));
+    const jar = this.sessions.jar(id);
+    let userAgent: string | null = null;
+    let win: InteractiveWindow;
+    try {
+      win = await this.browser.openWindow(id, target, jar, () => this.fetcher.policy(), (cookies, ua) => {
+        for (const c of cookies) jar.set(c);
+        this.sessions.persist(id);
+        if (ua) userAgent = ua;
+      });
+    } catch (e) {
+      const c = this.classify(e);
+      throw new SourceCallError(id, 'session', c.code, c.message);
+    }
+    this.windows.set(id, win);
+    this.events.emit({ type: 'source-changed', sourceId: id });
+    win.closed.then(() => {
+      if (this.windows.get(id) === win) this.windows.delete(id);
+      this.sessions.setCookies(id, jar.all(), 'browser', userAgent, true);
+      this.events.emit({ type: 'source-changed', sourceId: id });
+    });
+  }
+
+  /** The user is done in the window: save the session and close it. */
+  async finishWindow(id: string): Promise<SessionInfo> {
+    const win = this.windows.get(id);
+    if (win) {
+      const { cookies, userAgent } = await win.finish();
+      this.sessions.setCookies(id, cookies, 'browser', userAgent, true);
+      this.windows.delete(id);
+    }
+    return this.sessions.info(id);
+  }
+
+  async cancelWindow(id: string): Promise<void> {
+    await this.windows.get(id)?.cancel();
+    this.windows.delete(id);
+  }
+
+  async closeBrowser(): Promise<void> {
+    for (const w of this.windows.values()) await w.cancel().catch(() => undefined);
+    this.windows.clear();
+    await this.browser?.close();
   }
 
   /** Register a trusted first-party plugin written in TypeScript. */
@@ -186,6 +316,7 @@ export class SourceManager {
     const r = this.db.run('DELETE FROM sources WHERE id = ?', id);
     if (!r.changes) throw new SourceCallError(id, 'uninstall', 'NOT_FOUND', `Source ${id} is not installed.`);
     this.unload(id);
+    this.sessions.remove(id);
     // Library novels from this source are kept (and stay readable offline).
     this.events.emit({ type: 'source-changed', sourceId: id });
   }
@@ -323,7 +454,7 @@ export class SourceManager {
   /* Calling plugins                                                                       */
   /* ------------------------------------------------------------------------------------- */
 
-  private context(plugin: SourcePlugin, info: InstalledSource, opts: CallOptions): SourceContext {
+  private context(plugin: SourcePlugin, info: InstalledSource, opts: CallOptions, browserMode: BrowserMode = 'off'): SourceContext {
     const m = plugin.manifest;
     const intervalMs = m.rateLimit ? Math.ceil((m.rateLimit.perSeconds * 1000) / m.rateLimit.requests) : undefined;
     const settings: Record<string, unknown> = {};
@@ -334,6 +465,16 @@ export class SourceManager {
     for (const h of m.hosts ?? []) allowedHosts.add(registrableHost(h.split(':')[0]));
     const restrict = plugin.manifest.kind === 'declarative';
     const referer = m.baseUrl || undefined;
+    // the user's session with this site; the generic reader (AutoSource) has none
+    const session: RequestSession | null = restrict
+      ? {
+          key: this.sessions.epoch(info.id),
+          jar: this.sessions.jar(info.id),
+          userAgent: browserMode === 'off' ? this.sessions.userAgent(info.id) : null,
+          onChange: () => this.sessions.persist(info.id),
+          browser: browserMode !== 'off' && this.browser ? this.browser.fetcher(info.id, { mode: browserMode, policy: () => this.fetcher.policy() }) : null,
+        }
+      : null;
     const fetch = async (url: string, init: FetchInit = {}) => {
       if (restrict) {
         let host = '';
@@ -346,7 +487,7 @@ export class SourceManager {
           throw new FetchError('INVALID_URL', `${m.name} tried to fetch ${new URL(url).host}, which is not one of its hosts. Add it to the source's "hosts" list if that is intended.`, url);
         }
       }
-      return this.fetcher.fetchText(url, { ...init, fresh: init.fresh ?? opts.fresh, signal: opts.signal, intervalMs, referer });
+      return this.fetcher.fetchText(url, { ...init, fresh: init.fresh ?? opts.fresh, signal: opts.signal, intervalMs, referer, session });
     };
     return {
       fetch,
@@ -357,6 +498,7 @@ export class SourceManager {
       engine,
       settings,
       signal: opts.signal,
+      cookies: () => (session ? session.jar.all().map((c) => ({ name: c.name, domain: c.domain })) : []),
       log: (level, message) => {
         if (level === 'warn' || level === 'error') this.log(info.id, 'plugin', null, level !== 'error', level.toUpperCase(), message);
       },
@@ -391,13 +533,14 @@ export class SourceManager {
     if (!info.enabled) throw new SourceCallError(sourceId, operation, 'DISABLED', `${info.name} is disabled. Enable it in Extensions.`);
     const started = Date.now();
     const plugin = await this.get(sourceId);
+    const browserMode = await this.effectiveBrowserMode(sourceId, plugin);
     const ctrl = new AbortController();
     const timeoutMs = opts.timeoutMs ?? 120_000;
     const timer = setTimeout(() => ctrl.abort(new Error('timeout')), timeoutMs);
     const signal = opts.signal ? AbortSignal.any([opts.signal, ctrl.signal]) : ctrl.signal;
     try {
       const result = await Promise.race([
-        fn(plugin, this.context(plugin, info, { ...opts, signal })),
+        fn(plugin, this.context(plugin, info, { ...opts, signal }, browserMode)),
         new Promise<never>((_, reject) =>
           signal.addEventListener('abort', () => reject(opts.signal?.aborted ? new FetchError('ABORTED', 'Cancelled.', url ?? '') : new SourceCallError(sourceId, operation, 'TIMEOUT', `${info.name} did not finish ${operation} within ${timeoutMs / 1000} s.`)), { once: true })
         ),
@@ -408,6 +551,19 @@ export class SourceManager {
       return result;
     } catch (e) {
       const c = this.classify(e);
+      // the session expired: sign in again with the stored credentials, then retry once
+      const creds = !opts.noRelogin && c.code === 'ACCESS_DENIED' && plugin.login ? this.sessions.credentials(sourceId) : null;
+      if (creds) {
+        clearTimeout(timer);
+        let ok = false;
+        try {
+          await this.login(sourceId, creds.username, creds.password, true);
+          ok = true;
+        } catch {
+          /* report the original error below */
+        }
+        if (ok) return this.call(sourceId, operation, url, fn, { ...opts, noRelogin: true });
+      }
       if (c.code !== 'ABORTED') {
         this.log(sourceId, operation, c.url ?? url, false, c.code, c.message, c.diagnostics, Date.now() - started);
         this.db.run('UPDATE sources SET last_error = ?, last_error_at = ? WHERE id = ?', `${operation}: ${c.message}`.slice(0, 500), now(), sourceId);

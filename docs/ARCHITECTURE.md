@@ -106,6 +106,7 @@ interface SourceContext { fetch; page; engine; settings; log; signal }
 | --- | --- |
 | `db/` | `Database` wrapper with prepared-statement cache, savepoint transactions and `PRAGMA user_version` migrations |
 | `net/fetcher.ts` | URL validation, SSRF guard (blocks private, loopback, link-local, CGNAT and IPv4-mapped addresses, and pins the checked address at connect time), robots.txt (RFC 9309), per-host rate limiting and Crawl-delay, Retry-After backoff, timeouts, 15 MB cap, charset decoding, HTTP cache with ETag/Last-Modified revalidation |
+| `net/cookies.ts`, `services/sessions.ts` | Per-source cookie jar (RFC 6265 domain/path/secure rules), the user's stored credentials for re-sign-in, browser mode. Kept out of backups. |
 | `services/sources.ts` | Install, update (keeps settings, refuses downgrades), remove, enable, configure, self-test, extraction log, health, repositories. Every call runs with a timeout and error classification. A broken plugin is marked and isolated. Declarative plugins may only fetch their own hosts. |
 | `services/novels.ts` | Metadata manager and chapter manager: upsert by (source, URL), chapter-list sync by URL (new, renamed, removed), neighbours, cross-source matching by normalised title |
 | `services/library.ts` | Library membership, categories, reading status, sort, filter and search, stats |
@@ -153,6 +154,7 @@ depend on where it runs; `@folio/core/node` supplies them for Node:
 | `Transport` (one HTTP exchange, no redirects) | undici with pinned, SSRF-checked DNS |
 | HTML parser (`#html` import condition in the engine) | jsdom (`DOMParser` in browsers) |
 | `EbookConverter` (optional) | Calibre's `ebook-convert`, run without a shell in a temporary folder |
+| `BrowserDriver` (optional) | playwright-core driving the installed Chrome/Edge/Chromium (`browser.ts`): a profile per source, a visible window for the user to sign in or pass checks, and background page loading. All browser traffic goes through `guard-proxy.ts`, a loopback proxy that applies the private-network rule to every connection, redirects included (HTTPS stays end to end). |
 | Bundled repository | `sources/` on disk |
 
 The API routes live in `@folio/core/api` (a framework-free router) and the server mounts them

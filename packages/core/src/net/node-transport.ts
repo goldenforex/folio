@@ -73,6 +73,8 @@ export class NodeTransport implements Transport {
     }
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) headers[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v);
+    const sc = res.headers['set-cookie'];
+    const setCookies = sc === undefined ? [] : Array.isArray(sc) ? sc.map(String) : [String(sc)];
     const chunks: Uint8Array[] = [];
     let size = 0;
     try {
@@ -94,7 +96,7 @@ export class NodeTransport implements Transport {
       body.set(c, o);
       o += c.length;
     }
-    return { url: req.url, status: res.statusCode, headers, body };
+    return { url: req.url, status: res.statusCode, headers, body, setCookies };
   }
 
   async close(): Promise<void> {

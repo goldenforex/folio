@@ -236,6 +236,26 @@ export interface Source {
   definition?: string | null;
 }
 
+export type BrowserMode = 'off' | 'headless' | 'visible';
+
+/** The user's own session with a source's site (GET /sources/:id/session). */
+export interface SourceSession {
+  cookies: number;
+  domains: string[];
+  expiresAt: string | null;
+  userAgent: string | null;
+  method: 'login' | 'browser' | 'pasted' | null;
+  username: string | null;
+  remembered: boolean;
+  browserMode: BrowserMode | null;
+  updatedAt: string | null;
+  login: 'form' | 'script' | null;
+  browserDefault: boolean;
+  effectiveBrowserMode: BrowserMode;
+  windowOpen: boolean;
+  browser: { headless: boolean; visible: boolean; detail: string };
+}
+
 export interface RepoEntry {
   id: string;
   name: string;

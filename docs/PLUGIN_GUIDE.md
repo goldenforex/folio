@@ -34,6 +34,8 @@ Installed sources can be edited on their **Definition** tab (Ctrl+S saves), then
 | `extends` | no | Name of a [site template](#site-templates) to build on |
 | `params` | no | Values for the template's (or your own script's) settings, readable in scripts as `params` |
 | `listings` | no | `[popular, latest]`: listings provided by a script's `listing()` hook |
+| `login` | no | How to sign in with the user's own account (see [Signing in](#signing-in)) |
+| `browser` | no | `true`: load this site's pages through a real browser by default (JavaScript-rendered sites) |
 
 ## Listings (search, popular, latest, genres)
 
@@ -87,6 +89,51 @@ Anything you write next to `extends` wins over the template, field by field: a r
 added to the template's, and functions in your `script` replace the template's functions of the
 same name. If a site almost fits, override just the part that differs. If no template fits,
 write the definition without `extends`.
+
+## Signing in
+
+Sites that need an account work with the user's own sign-in. Every source has a
+**Sign-in & access** tab with three ways in, whatever the definition says:
+
+- **Sign in with your account** (when the definition has `login` or a `login()` hook).
+- **Browser window:** Folio opens Chrome/Edge on the computer it runs on; the user signs in or
+  passes a "verify you are human" check there, and Folio keeps the session's cookies.
+- **Paste cookies** exported from the user's browser (a Cookie header, cookies.txt or JSON).
+
+A sign-in form, declared:
+
+```yaml
+login:
+  url: "{baseUrl}/wp-login.php"     # fetched first: collects cookies and the form's hidden fields
+  form: "#loginform"                # the <form>; its action and hidden inputs are used
+  usernameField: log                # default "username"
+  passwordField: pwd                # default "password"
+  fields: { rememberme: forever }   # extra fields
+  successCookie: "^wordpress_logged_in_"   # signed in when such a cookie exists afterwards
+  failureText: "password you entered"      # or: wrong credentials when the reply says this
+```
+
+Without `form`, the credentials are POSTed to `action` (default: `url`). `successText` checks
+the reply instead of a cookie. The WordPress templates (`madara`, `mangastream`, `wpcategory`)
+already include WordPress's standard form. For anything else write a hook:
+
+```js
+async function login(username, password) {
+  const r = await fetchJson(baseUrl + '/api/login', { json: { email: username, password: password }, noStore: true });
+  return r.ok === true;   // false = wrong credentials
+}
+```
+
+Cookies the site sets are kept per source and sent only to the hosts that set them. If the
+user ticked "remember", Folio signs in again by itself when a page answers 401/403. Cookies and
+passwords are stored on the computer running Folio and never included in backups.
+
+**"Verify you are human" checks** (Cloudflare, DDoS-Guard, CAPTCHAs) are recognised and
+reported as `CHALLENGE`, with a button to the Sign-in & access tab. Folio never solves them
+automatically: the user passes the check in the browser window (or their own browser and pastes
+the cookies). Such cookies are usually tied to the browser and network they were made on, so
+for these sites choose **Load pages through a real browser** on the same tab: the pages are then
+loaded by the same browser profile the user passed the check in.
 
 ## Selector language
 
@@ -203,7 +250,8 @@ Network helpers, only inside crawler hooks: `fetchText(url, opts?)` →
 for `select(…, doc)`. `opts`: `method`, `body`, `form` (object, sent url-encoded), `json`,
 `headers`, `fresh` (skip the cache). Requests go through Folio's fetcher, so they follow the
 source's `hosts` allowlist, robots.txt, the rate limit and the cache, and a 401/403, CAPTCHA
-or anti-bot page fails the hook with a clear error rather than being worked around.
+or "verify you are human" page fails the hook with a clear error (and a way for the user to
+sign in or pass the check themselves) rather than being worked around.
 `parse(html, url)` turns a string into a document; `form(obj)` url-encodes an object. Globals:
 `baseUrl` (without a trailing slash) and `params`.
 

@@ -54,6 +54,31 @@ export function listingRules(l: ListingDefinition): ListingRules {
   };
 }
 
+/**
+ * Signing in with the user's own account. Folio fetches `url` first (collecting cookies such as
+ * WordPress's test cookie), then submits the credentials. Only the user's own credentials are
+ * used; nothing is bypassed.
+ */
+export interface LoginDefinition {
+  /** The sign-in page, e.g. "{baseUrl}/wp-login.php". */
+  url: string;
+  /** CSS selector of the sign-in <form> on that page: its hidden fields and action are used. */
+  form?: string;
+  /** Where to POST the credentials when there is no `form` (defaults to `url`). */
+  action?: string;
+  /** Field names for the credentials (default "username" and "password"). */
+  usernameField?: string;
+  passwordField?: string;
+  /** Extra form fields, e.g. { rememberme: forever }. */
+  fields?: Record<string, string>;
+  /** Signed in when a cookie whose name matches this regex exists afterwards, e.g. "^wordpress_logged_in_". */
+  successCookie?: string;
+  /** Signed in when the response matches this regex. */
+  successText?: string;
+  /** Wrong username or password when the response matches this regex. */
+  failureText?: string;
+}
+
 export interface SourceDefinition {
   schema?: string;
   /** Inherit from a built-in template (see templates.ts), e.g. "madara". */
@@ -82,10 +107,14 @@ export interface SourceDefinition {
   novel?: NovelRules & { statusMap?: Record<string, NovelStatus> };
   chapterList?: ChapterListRules & { request?: RequestTemplate };
   chapter?: ChapterRules & { parserPosition?: 'first' | 'last' };
+  /** Sign in with the user's own account (see LoginDefinition), or use a `login` script hook. */
+  login?: LoginDefinition;
+  /** Load this site's pages through a real browser by default (for JavaScript-rendered sites). */
+  browser?: boolean;
   /**
    * Sandboxed JavaScript. Synchronous parse hooks: parseSearch, parseListing, parseNovel,
    * parseChapterList, parseChapter, chapterListUrl. Asynchronous crawler hooks that may fetch:
-   * search, listing, genre, getNovel, getChapterList, getChapter.
+   * search, listing, genre, getNovel, getChapterList, getChapter, login.
    */
   script?: string;
 }
@@ -211,6 +240,26 @@ export function validateDefinition(input: unknown): { definition?: SourceDefinit
       }
     }
   }
+  if (d.login !== undefined) {
+    const l = d.login;
+    if (!l || typeof l !== 'object') errors.push('login: must be an object');
+    else {
+      checkTemplate(l.url, 'login', errors);
+      if (l.action !== undefined) checkTemplate(l.action, 'login.action', errors);
+      if (l.form !== undefined && typeof l.form !== 'string') errors.push('login.form: CSS selector');
+      for (const k of ['usernameField', 'passwordField'] as const) if (l[k] !== undefined && (typeof l[k] !== 'string' || !l[k])) errors.push(`login.${k}: field name`);
+      if (l.fields !== undefined && (typeof l.fields !== 'object' || Object.values(l.fields).some((v) => typeof v !== 'string'))) errors.push('login.fields: map of strings');
+      for (const k of ['successCookie', 'successText', 'failureText'] as const) {
+        if (l[k] === undefined) continue;
+        try {
+          new RegExp(String(l[k]));
+        } catch {
+          errors.push(`login.${k}: invalid regex`);
+        }
+      }
+    }
+  }
+  if (d.browser !== undefined && typeof d.browser !== 'boolean') errors.push('browser: true or false');
   if (d.script !== undefined) {
     if (typeof d.script !== 'string') errors.push('script: must be a string');
     else if (new TextEncoder().encode(d.script).length > MAX_SCRIPT_BYTES) errors.push(`script: larger than ${MAX_SCRIPT_BYTES / 1024} KB`);
