@@ -18,7 +18,9 @@
     "test:watch": "vitest",
     "serve:dev": "FOLIO_DEV=1 node --disable-warning=ExperimentalWarning --import tsx packages/server/src/main.ts",
     "password": "node --disable-warning=ExperimentalWarning --import tsx packages/server/src/password.ts",
-    "serve:lan": "npm run serve -- --host 0.0.0.0"
+    "serve:lan": "npm run serve -- --host 0.0.0.0",
+    "desktop": "npm run build:web && npm start -w @folio/desktop",
+    "desktop:package": "npm run build:web && npm run package -w @folio/desktop"
   },
   "engines": {
     "node": ">=22.13"

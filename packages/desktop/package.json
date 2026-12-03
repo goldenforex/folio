@@ -1,0 +1,15 @@
+{
+  "name": "@folio/desktop",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Folio desktop app: starts the local Folio server and opens it in its own window.",
+  "main": "src/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "package": "node scripts/package.mjs"
+  },
+  "devDependencies": {
+    "electron": "^45.6.0",
+    "resedit": "^2.0.3"
+  }
+}
