@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  ArrowLeft, Bookmark, BookmarkCheck, ChevronLeft, ChevronRight, EyeOff, ExternalLink, List, Maximize, Minimize, RefreshCw, Type, X, Trash2,
+  ArrowLeft, Bookmark, BookmarkCheck, ChevronLeft, ChevronRight, EyeOff, ExternalLink, List, Maximize, Minimize, Pause, Play, RefreshCw, Square, Type, Volume2, X, Trash2,
 } from 'lucide-react';
 import { api, type NovelDetail, type ReaderData, type ReaderSettings } from '../api';
 import { platform } from '../platform';
@@ -16,6 +16,17 @@ function prepareHtml(html: string): string {
   // cache after rendering (see the effect below), so remote hosts are never contacted directly.
   return html.replace(/<img src="([^"]+)"/g, '<img data-folio-src="$1"');
 }
+
+/** Page mode: the scroller is one column wide, so a page is a column plus the gap after it. */
+function pageStep(el: HTMLElement): number {
+  const cols = el.firstElementChild as HTMLElement | null;
+  const gap = cols ? parseFloat(getComputedStyle(cols).columnGap) || 0 : 0;
+  return el.clientWidth + gap;
+}
+
+const canSpeak = typeof window !== 'undefined' && 'speechSynthesis' in window;
+/** Set when read-aloud reaches the end of a chapter, so the next chapter continues reading. */
+let continueSpeaking = false;
 
 /** Top-level blocks of the chapter body: the units used for positions and bookmarks. */
 function blocksOf(body: HTMLElement | null): HTMLElement[] {
@@ -42,6 +53,11 @@ export default function Reader() {
   const lastSent = useRef<{ progress: number; paragraph: number; offset: number; completed: boolean } | null>(null);
   const pending = useRef<{ progress: number; paragraph: number; offset: number; completed: boolean } | null>(null);
   const lastY = useRef(0);
+  const pagesRef = useRef<HTMLDivElement>(null);
+  const paged = rs?.pageMode === 'pages';
+  const [tts, setTts] = useState<'off' | 'playing' | 'paused'>('off');
+  const ttsState = useRef<'off' | 'playing' | 'paused'>('off');
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
 
   const q = useQuery({ queryKey: ['read', chapterId], queryFn: () => api.get<ReaderData>(`/chapters/${chapterId}/read`), staleTime: 5 * 60_000 });
   const data = q.data;
@@ -75,22 +91,53 @@ export default function Reader() {
     };
   }, [flush, qc]);
 
-  const measure = useCallback(() => {
-    const doc = document.documentElement;
-    const max = doc.scrollHeight - window.innerHeight;
-    const p = max <= 0 ? 1 : Math.min(1, Math.max(0, window.scrollY / max));
-    setProgress(p);
+  // Scroll mode moves the window vertically; page mode moves the page container sideways.
+  const position = useCallback(() => {
+    const el = pagesRef.current;
+    if (paged && el) return { pos: el.scrollLeft, max: el.scrollWidth - el.clientWidth, page: pageStep(el) };
+    return { pos: window.scrollY, max: document.documentElement.scrollHeight - window.innerHeight, page: window.innerHeight };
+  }, [paged]);
+  const moveTo = useCallback((v: number, smooth = false) => {
+    const el = pagesRef.current;
+    if (paged && el) el.scrollTo({ left: Math.round(v / pageStep(el)) * pageStep(el), behavior: smooth ? 'smooth' : 'auto' });
+    else window.scrollTo({ top: v, behavior: smooth ? 'smooth' : 'auto' });
+  }, [paged]);
+  /** Index of the first block visible on screen (and how far it is scrolled past, in scroll mode). */
+  const visibleBlock = useCallback((): { paragraph: number; offset: number } => {
     const blocks = blocksOf(articleRef.current);
-    let paragraph = 0;
-    let offset = 0;
+    if (paged) {
+      const w = pagesRef.current?.clientWidth ?? window.innerWidth;
+      const left = pagesRef.current?.getBoundingClientRect().left ?? 0;
+      for (let i = 0; i < blocks.length; i++) {
+        for (const r of Array.from(blocks[i].getClientRects())) if (r.right - left > 1 && r.left - left < w - 1) return { paragraph: i, offset: 0 };
+      }
+      return { paragraph: Math.max(0, blocks.length - 1), offset: 0 };
+    }
     for (let i = 0; i < blocks.length; i++) {
       const r = blocks[i].getBoundingClientRect();
-      if (r.bottom > TOP_OFFSET) {
-        paragraph = i;
-        offset = r.height > 0 ? Math.min(1, Math.max(0, (TOP_OFFSET - r.top) / r.height)) : 0;
-        break;
-      }
+      if (r.bottom > TOP_OFFSET) return { paragraph: i, offset: r.height > 0 ? Math.min(1, Math.max(0, (TOP_OFFSET - r.top) / r.height)) : 0 };
     }
+    return { paragraph: 0, offset: 0 };
+  }, [paged]);
+  /** Bring block i into view (page mode: turn to its page). */
+  const showBlock = useCallback((i: number, offset = 0, smooth = false) => {
+    const el = blocksOf(articleRef.current)[i];
+    if (!el) return;
+    const pages = pagesRef.current;
+    if (paged && pages) {
+      const rect = el.getClientRects()[0] ?? el.getBoundingClientRect();
+      moveTo(pages.scrollLeft + rect.left - pages.getBoundingClientRect().left + 1, smooth);
+    } else {
+      const r = el.getBoundingClientRect();
+      moveTo(Math.max(0, r.top + window.scrollY - TOP_OFFSET + offset * r.height), smooth);
+    }
+  }, [paged, moveTo]);
+
+  const measure = useCallback(() => {
+    const { pos, max } = position();
+    const p = max <= 1 ? 1 : Math.min(1, Math.max(0, pos / max));
+    setProgress(p);
+    const { paragraph, offset } = visibleBlock();
     const completed = p >= 0.98;
     const prev = lastSent.current;
     if (!prev || Math.abs(prev.progress - p) > 0.01 || prev.paragraph !== paragraph || (completed && !prev.completed)) {
@@ -98,7 +145,7 @@ export default function Reader() {
       if (completed && !prev?.completed) flush();
     }
     if (rs?.prefetchNext && data?.next && p > 0.6) qc.prefetchQuery({ queryKey: ['read', data.next.id], queryFn: () => api.get<ReaderData>(`/chapters/${data.next!.id}/read`), staleTime: 5 * 60_000 });
-  }, [data, flush, qc, rs?.prefetchNext]);
+  }, [data, flush, qc, rs?.prefetchNext, position, visibleBlock]);
 
   useEffect(() => {
     let raf = 0;
@@ -111,14 +158,34 @@ export default function Reader() {
         lastY.current = y;
       });
     };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    window.addEventListener('resize', onScroll);
+    const onPagesScroll = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(measure);
+    };
+    // a resize reflows the pages: stay on the paragraph being read
+    let keep: { paragraph: number; offset: number } | null = null;
+    let resizeTimer: ReturnType<typeof setTimeout>;
+    const onResize = () => {
+      keep ??= visibleBlock();
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        if (keep) showBlock(keep.paragraph, keep.offset);
+        keep = null;
+        measure();
+      }, 150);
+    };
+    const pages = pagesRef.current;
+    if (paged && pages) pages.addEventListener('scroll', onPagesScroll, { passive: true });
+    else window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onResize);
     return () => {
       window.removeEventListener('scroll', onScroll);
-      window.removeEventListener('resize', onScroll);
+      pages?.removeEventListener('scroll', onPagesScroll);
+      window.removeEventListener('resize', onResize);
       cancelAnimationFrame(raf);
+      clearTimeout(resizeTimer);
     };
-  }, [measure]);
+  }, [measure, paged, visibleBlock, showBlock, data]);
 
   // ---------------------------------------------------------------- restore position
   useLayoutEffect(() => {
@@ -129,17 +196,25 @@ export default function Reader() {
     const fromBookmark = params.get('p');
     const target = fromBookmark !== null ? { paragraph: Number(fromBookmark), offset: 0 } : data.chapter.read && data.chapter.progress >= 1 ? null : data.anchor;
     if (target && blocks[target.paragraph]) {
-      const el = blocks[target.paragraph];
-      const y = el.getBoundingClientRect().top + window.scrollY - TOP_OFFSET + target.offset * el.getBoundingClientRect().height;
-      window.scrollTo(0, Math.max(0, y));
+      showBlock(target.paragraph, target.offset);
       setChrome(false);
     } else {
+      moveTo(0);
       window.scrollTo(0, 0);
       setChrome(true);
     }
     lastY.current = window.scrollY;
     requestAnimationFrame(measure);
-  }, [data, chapterId, params, measure]);
+  }, [data, chapterId, params, measure, showBlock, moveTo]);
+
+  // switching between scroll and page mode keeps the current paragraph
+  const modeRef = useRef(paged);
+  useLayoutEffect(() => {
+    if (modeRef.current === paged || !data) return;
+    modeRef.current = paged;
+    const p = lastSent.current?.paragraph ?? pending.current?.paragraph ?? 0;
+    requestAnimationFrame(() => showBlock(p));
+  }, [paged, data, showBlock]);
 
   // ---------------------------------------------------------------- settings
   const saveSettings = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -158,10 +233,19 @@ export default function Reader() {
     nav(`/read/${id}`, { replace: true });
   }, [flush, nav]);
 
+  const turn = useCallback((dir: 1 | -1) => {
+    const { pos, max, page } = position();
+    if (dir > 0 && pos >= max - 2) return void (data?.next && go(data.next.id));
+    if (dir < 0 && pos <= 1) return void (data?.prev && go(data.prev.id));
+    moveTo(pos + dir * page, !paged);
+  }, [position, moveTo, data, go, paged]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.closest('input, textarea, select')) return;
-      if (e.key === 'ArrowRight' && data?.next) go(data.next.id);
+      if (paged && (e.key === 'ArrowRight' || e.key === 'PageDown' || (e.key === ' ' && !e.shiftKey))) (e.preventDefault(), turn(1));
+      else if (paged && (e.key === 'ArrowLeft' || e.key === 'PageUp' || (e.key === ' ' && e.shiftKey))) (e.preventDefault(), turn(-1));
+      else if (e.key === 'ArrowRight' && data?.next) go(data.next.id);
       else if (e.key === 'ArrowLeft' && data?.prev) go(data.prev.id);
       else if (e.key === 'f') toggleFullscreen();
       else if (e.key === 'd') setDistraction((d) => !d);
@@ -169,7 +253,78 @@ export default function Reader() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [data, go]);
+  }, [data, go, paged, turn]);
+
+  // ---------------------------------------------------------------- read aloud
+  useEffect(() => {
+    if (!canSpeak) return;
+    const load = () => setVoices(speechSynthesis.getVoices());
+    load();
+    speechSynthesis.addEventListener('voiceschanged', load);
+    return () => speechSynthesis.removeEventListener('voiceschanged', load);
+  }, []);
+  const setTtsState = (s: 'off' | 'playing' | 'paused') => {
+    ttsState.current = s;
+    setTts(s);
+  };
+  const stopSpeaking = useCallback(() => {
+    if (!canSpeak) return;
+    setTtsState('off');
+    speechSynthesis.cancel();
+    blocksOf(articleRef.current).forEach((b) => b.classList.remove('speaking'));
+  }, []);
+  const speakFrom = useCallback((start: number) => {
+    if (!canSpeak || !rs) return;
+    speechSynthesis.cancel();
+    setTtsState('playing');
+    const blocks = blocksOf(articleRef.current);
+    const voice = voices.find((v) => v.name === rs.ttsVoice) ?? null;
+    const say = (i: number) => {
+      if (ttsState.current !== 'playing') return;
+      blocks.forEach((b) => b.classList.remove('speaking'));
+      while (i < blocks.length && !(blocks[i].textContent ?? '').trim()) i++;
+      if (i >= blocks.length) {
+        if (rs.ttsContinue && data?.next) {
+          continueSpeaking = true;
+          go(data.next.id);
+        } else setTtsState('off');
+        return;
+      }
+      const el = blocks[i];
+      el.classList.add('speaking');
+      const r = el.getBoundingClientRect();
+      if (paged ? r.left < 0 || r.left > window.innerWidth : r.top < TOP_OFFSET || r.bottom > window.innerHeight - 60) showBlock(i, 0, !paged);
+      const u = new SpeechSynthesisUtterance((el.textContent ?? '').trim());
+      if (voice) u.voice = voice;
+      u.rate = rs.ttsRate;
+      u.onend = () => say(i + 1);
+      u.onerror = (e) => {
+        if (e.error !== 'interrupted' && e.error !== 'canceled') stopSpeaking();
+      };
+      speechSynthesis.speak(u);
+    };
+    say(start);
+  }, [rs, voices, data, go, paged, showBlock, stopSpeaking]);
+  // continue reading aloud in the next chapter, and stop when leaving the reader
+  useEffect(() => {
+    if (data && continueSpeaking) {
+      continueSpeaking = false;
+      const t = setTimeout(() => speakFrom(0), 300);
+      return () => clearTimeout(t);
+    }
+  }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => {
+    if (canSpeak && !continueSpeaking) speechSynthesis.cancel();
+  }, []);
+  const toggleSpeaking = () => {
+    if (tts === 'playing') {
+      speechSynthesis.pause();
+      setTtsState('paused');
+    } else if (tts === 'paused') {
+      setTtsState('playing');
+      speechSynthesis.resume();
+    } else speakFrom(visibleBlock().paragraph);
+  };
 
   useEffect(() => {
     const onFs = () => setFullscreen(!!document.fullscreenElement);
@@ -241,17 +396,24 @@ export default function Reader() {
   useEffect(() => {
     platform().setStatusBarDark?.(!rs || rs.theme === 'dark' || rs.theme === 'black');
   }, [rs?.theme]); // eslint-disable-line react-hooks/exhaustive-deps
+  const touch = useRef<{ x: number; y: number; t: number } | null>(null);
   const onArticleClick = (e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).closest('a, button')) return;
-    if (rs?.tapToToggle === false) return;
+    if ((e.target as HTMLElement).closest('a, button, input, select, label, .reader-bar, .tts-pill, .sheet, .drawer, .backdrop')) return;
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) return;
+    if (paged) {
+      // left third: previous page, right third: next page, middle: controls
+      const x = e.clientX / window.innerWidth;
+      if (x < 0.3) return turn(-1);
+      if (x > 0.7) return turn(1);
+    }
+    if (rs?.tapToToggle === false) return;
     if (distraction) setDistraction(false);
     setChrome((c) => !c);
   };
 
   return (
-    <div className={`reader ${showChrome ? '' : 'chrome-hidden'} ${distraction ? 'distraction' : ''}`} data-theme={rs?.theme ?? 'dark'} style={style}>
+    <div className={`reader ${showChrome ? '' : 'chrome-hidden'} ${distraction ? 'distraction' : ''} ${paged ? 'paged' : ''}`} data-theme={rs?.theme ?? 'dark'} style={style} onClick={paged ? onArticleClick : undefined}>
       <div className="reader-progress" style={{ width: `${progress * 100}%` }} />
       <header className="reader-bar top">
         <button className="icon-btn" onClick={() => (data ? nav(`/novel/${data.novel.id}`) : nav(-1))} aria-label="Back to novel"><ArrowLeft /></button>
@@ -282,8 +444,24 @@ export default function Reader() {
           <AdjacentFromList chapterId={chapterId} onGo={go} />
         </div>
       ) : data ? (
-        <>
-          <article className="reader-article" onClick={onArticleClick}>
+        <div
+          className="reader-pages"
+          ref={pagesRef}
+          onTouchStart={(e) => (touch.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() })}
+          onTouchEnd={(e) => {
+            const s = touch.current;
+            touch.current = null;
+            if (!paged || !s) return;
+            const dx = e.changedTouches[0].clientX - s.x;
+            const dy = e.changedTouches[0].clientY - s.y;
+            if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.5 && Date.now() - s.t < 800) {
+              e.preventDefault();
+              turn(dx < 0 ? 1 : -1);
+            }
+          }}
+        >
+          <div className="reader-columns">
+          <article className="reader-article" onClick={paged ? undefined : onArticleClick}>
             <h1 className="chapter-heading">{data.chapter.title}</h1>
             <div ref={articleRef as React.RefObject<HTMLDivElement>} className="chapter-body" dangerouslySetInnerHTML={{ __html: html }} />
           </article>
@@ -304,8 +482,18 @@ export default function Reader() {
               )}
             </div>
           </div>
-        </>
+          </div>
+        </div>
       ) : null}
+
+      {tts !== 'off' && (
+        <div className="tts-pill" role="status">
+          <Volume2 size={16} />
+          <span>{tts === 'paused' ? 'Paused' : 'Reading aloud'}</span>
+          <button className="icon-btn" onClick={toggleSpeaking} aria-label={tts === 'paused' ? 'Resume' : 'Pause'}>{tts === 'paused' ? <Play size={18} /> : <Pause size={18} />}</button>
+          <button className="icon-btn" onClick={stopSpeaking} aria-label="Stop reading aloud"><Square size={16} /></button>
+        </div>
+      )}
 
       <footer className="reader-bar bottom">
         <button className="icon-btn" onClick={() => go(data?.prev?.id)} disabled={!data?.prev} aria-label="Previous chapter"><ChevronLeft /></button>
@@ -316,14 +504,12 @@ export default function Reader() {
           max={1000}
           value={Math.round(progress * 1000)}
           aria-label="Position in chapter"
-          onChange={(e) => {
-            const max = document.documentElement.scrollHeight - window.innerHeight;
-            window.scrollTo(0, (Number(e.target.value) / 1000) * max);
-          }}
+          onChange={(e) => moveTo((Number(e.target.value) / 1000) * position().max)}
         />
         <span className="reader-percent">{Math.round(progress * 100)}%</span>
+        {canSpeak && <button className="icon-btn" onClick={toggleSpeaking} aria-label="Read aloud" title="Read aloud">{tts === 'playing' ? <Pause /> : <Volume2 />}</button>}
         <button className="icon-btn" onClick={() => setDistraction(true)} aria-label="Distraction-free mode" title="Distraction-free (D)"><EyeOff /></button>
-        <button className="icon-btn" onClick={toggleFullscreen} aria-label="Full screen" title="Full screen (F)">{fullscreen ? <Minimize /> : <Maximize />}</button>
+        <button className="icon-btn hide-narrow" onClick={toggleFullscreen} aria-label="Full screen" title="Full screen (F)">{fullscreen ? <Minimize /> : <Maximize />}</button>
         <button className="icon-btn" onClick={() => go(data?.next?.id)} disabled={!data?.next} aria-label="Next chapter"><ChevronRight /></button>
       </footer>
 
@@ -335,6 +521,11 @@ export default function Reader() {
                 {t[0].toUpperCase() + t.slice(1)}
               </button>
             ))}
+          </div>
+          <div style={{ margin: '14px 0 6px' }} className="small muted">Layout</div>
+          <div className="seg">
+            <button className={!paged ? 'active' : ''} onClick={() => setRs({ pageMode: 'scroll' })}>Scroll</button>
+            <button className={paged ? 'active' : ''} onClick={() => setRs({ pageMode: 'pages' })}>Pages</button>
           </div>
           <div style={{ margin: '14px 0 6px' }} className="small muted">Font</div>
           <div className="seg">
@@ -360,7 +551,21 @@ export default function Reader() {
             <span style={{ flex: 1 }}>Tap text to show or hide controls</span>
             <Switch checked={rs.tapToToggle} onChange={(v) => setRs({ tapToToggle: v })} />
           </div>
-          <p className="hint">Keyboard: ← → change chapter, F full screen, D distraction-free.</p>
+          {canSpeak && (
+            <>
+              <div style={{ margin: '18px 0 6px' }} className="small muted">Read aloud</div>
+              <select className="select" value={rs.ttsVoice} onChange={(e) => setRs({ ttsVoice: e.target.value })} aria-label="Voice">
+                <option value="">System voice</option>
+                {voices.map((v) => <option key={v.name} value={v.name}>{v.name} ({v.lang})</option>)}
+              </select>
+              <Range label="Speed" min={0.5} max={2} step={0.05} value={rs.ttsRate} fmt={(v) => `${v.toFixed(2)}×`} onChange={(v) => setRs({ ttsRate: v })} />
+              <div className="inline" style={{ marginTop: 8 }}>
+                <span style={{ flex: 1 }}>Continue with the next chapter</span>
+                <Switch checked={rs.ttsContinue} onChange={(v) => setRs({ ttsContinue: v })} />
+              </div>
+            </>
+          )}
+          <p className="hint">{paged ? 'Pages: tap the left or right side, swipe, or use ← → / Space to turn pages.' : 'Keyboard: ← → change chapter.'} F full screen, D distraction-free.</p>
         </Sheet>
       )}
 

@@ -355,3 +355,32 @@ pre.code { background: var(--surface-2); border: 1px solid var(--border); border
 .auth-card .label, .auth-card .input { text-align: left; }
 .auth-card img { margin: 0 auto; border-radius: 12px; }
 .auth-error { color: var(--bad); font-size: 14px; margin: 10px 0 0; }
+
+/* ------------------------------------------------------------------------- reader: page mode */
+.reader.paged { overflow: hidden; height: 100vh; height: 100dvh; }
+.reader.paged .reader-pages {
+  --pw: min(100vw, calc(var(--r-width, 720px) + 2 * var(--r-margin, 20px)));
+  /* exactly one column wide: a page turn moves by column width + gap (see Reader.tsx) */
+  position: fixed; top: 0; bottom: 0; left: 50%; transform: translateX(-50%); width: calc(var(--pw) - 2 * var(--r-margin, 20px));
+  overflow: hidden; touch-action: pan-y pinch-zoom;
+}
+.reader.paged .reader-columns {
+  height: 100%; box-sizing: border-box;
+  padding: calc(64px + env(safe-area-inset-top)) 0 calc(56px + env(safe-area-inset-bottom));
+  column-width: calc(var(--pw) - 2 * var(--r-margin, 20px)); column-gap: calc(2 * var(--r-margin, 20px)); column-fill: auto;
+}
+.reader.paged .reader-article { padding: 0; margin: 0; max-width: none; }
+.reader.paged .reader-end { padding: 0; margin: 0; max-width: none; break-before: column; }
+.reader.paged .reader-article figure img { max-height: calc(100vh - 160px); object-fit: contain; }
+.reader.paged .reader-article h2, .reader.paged .reader-article h3, .reader.paged .reader-article h4 { break-after: avoid; }
+.reader.paged .reader-article .bookmarked::before { left: -8px; }
+
+/* ------------------------------------------------------------------------- reader: read aloud */
+.reader-article .speaking { background: color-mix(in srgb, var(--r-accent) 16%, transparent); border-radius: 4px; box-shadow: 0 0 0 4px color-mix(in srgb, var(--r-accent) 16%, transparent); }
+.tts-pill {
+  position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(76px + env(safe-area-inset-bottom)); z-index: 55;
+  display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 14px; border-radius: 999px;
+  background: var(--r-surface); color: var(--r-text); border: 1px solid var(--r-border); box-shadow: 0 6px 20px rgba(0,0,0,.25); font-size: 13.5px; font-family: var(--sans);
+}
+.tts-pill .icon-btn { width: 34px; height: 34px; color: var(--r-text); }
+@media (max-width: 420px) { .reader-bar .hide-narrow { display: none; } .reader-bar.bottom { gap: 2px; } }

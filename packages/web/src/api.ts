@@ -335,6 +335,10 @@ export interface ReaderSettings {
   textAlign: 'left' | 'justify';
   prefetchNext: boolean;
   tapToToggle: boolean;
+  pageMode: 'scroll' | 'pages';
+  ttsRate: number;
+  ttsVoice: string;
+  ttsContinue: boolean;
 }
 
 export interface HomeData {

@@ -32,6 +32,12 @@ export interface AppSettings {
     textAlign: 'left' | 'justify';
     prefetchNext: boolean;
     tapToToggle: boolean;
+    /** 'scroll' (continuous) or 'pages' (turn pages sideways). */
+    pageMode: 'scroll' | 'pages';
+    /** Read-aloud speed (0.5 to 2), voice name ('' = system default), go on to the next chapter. */
+    ttsRate: number;
+    ttsVoice: string;
+    ttsContinue: boolean;
   };
   library: { sort: string; display: 'grid' | 'list'; showUnreadBadge: boolean };
   app: { theme: 'system' | 'light' | 'dark' };
@@ -50,7 +56,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   updates: { intervalHours: 12, autoDownload: false, notify: true, concurrency: 2, lastRunAt: null },
   downloads: { concurrency: 2, retries: 3 },
   cache: { maxCachedChapters: 400 },
-  reader: { theme: 'dark', fontFamily: 'serif', fontSize: 19, lineHeight: 1.75, paragraphSpacing: 1, margins: 20, maxWidth: 720, textAlign: 'left', prefetchNext: true, tapToToggle: true },
+  reader: { theme: 'dark', fontFamily: 'serif', fontSize: 19, lineHeight: 1.75, paragraphSpacing: 1, margins: 20, maxWidth: 720, textAlign: 'left', prefetchNext: true, tapToToggle: true, pageMode: 'scroll', ttsRate: 1, ttsVoice: '', ttsContinue: true },
   library: { sort: 'lastRead', display: 'grid', showUnreadBadge: true },
   app: { theme: 'system' },
 };
@@ -99,6 +105,10 @@ function sanitize(section: Section, value: any): any {
       out.maxWidth = clampNumber(out.maxWidth, 360, 1600, d.maxWidth);
       if (!['left', 'justify'].includes(out.textAlign)) out.textAlign = d.textAlign;
       out.fontFamily = String(out.fontFamily || d.fontFamily).slice(0, 80);
+      if (!['scroll', 'pages'].includes(out.pageMode)) out.pageMode = d.pageMode;
+      out.ttsRate = clampNumber(out.ttsRate, 0.5, 2, d.ttsRate);
+      out.ttsVoice = String(out.ttsVoice ?? '').slice(0, 200);
+      out.ttsContinue = !!out.ttsContinue;
       break;
   }
   return out;
