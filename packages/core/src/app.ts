@@ -55,9 +55,11 @@ export function createFolioCore(p: FolioPlatform) {
       cacheTtlMinutes: n.cacheTtlMinutes,
       maxBytes: n.maxMegabytes * 1024 * 1024,
       userAgent: n.userAgent,
+      retries: n.retries,
+      maxConcurrentPerHost: n.maxConcurrentPerHost,
     };
   });
-  const sources = new SourceManager(db, fetcher, events, p.bundled ?? null, p.browser ?? null);
+  const sources = new SourceManager(db, fetcher, events, p.bundled ?? null, p.browser ?? null, () => settings.get().crawlers);
   const novels = new NovelService(db, sources, events);
   const library = new LibraryService(db, events);
   const content = new ContentService(db, novels, sources, settings, blobs);

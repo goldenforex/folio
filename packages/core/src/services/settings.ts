@@ -10,6 +10,17 @@ export interface AppSettings {
     cacheTtlMinutes: number;
     maxMegabytes: number;
     userAgent: string;
+    /** Retries of a request that failed temporarily (network error, timeout, HTTP 5xx), with exponential backoff. */
+    retries: number;
+    /** Requests in flight to one host at a time. */
+    maxConcurrentPerHost: number;
+  };
+  /** Website-specific crawlers: automatic selection, and hosts the user mapped to a crawler. */
+  crawlers: {
+    /** Recognise a site's layout from its pages and use the matching crawler. */
+    autoDetect: boolean;
+    /** host -> crawler id, e.g. { "novels.example.com": "madara" }. "*.example.com" covers subdomains. */
+    domains: Record<string, string>;
   };
   updates: {
     /** 0 = manual only. */
@@ -52,7 +63,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
     cacheTtlMinutes: 30,
     maxMegabytes: 15,
     userAgent: 'Folio/0.1 (local light novel reader; +https://github.com/)',
+    retries: 2,
+    maxConcurrentPerHost: 2,
   },
+  crawlers: { autoDetect: true, domains: {} },
   updates: { intervalHours: 12, autoDownload: false, notify: true, concurrency: 2, lastRunAt: null },
   downloads: { concurrency: 2, retries: 3 },
   cache: { maxCachedChapters: 400 },
@@ -82,7 +96,21 @@ function sanitize(section: Section, value: any): any {
       out.cacheTtlMinutes = clampNumber(out.cacheTtlMinutes, 0, 10080, d.cacheTtlMinutes);
       out.maxMegabytes = clampNumber(out.maxMegabytes, 1, 100, d.maxMegabytes);
       out.userAgent = String(out.userAgent || d.userAgent).slice(0, 200);
+      out.retries = clampNumber(out.retries, 0, 5, d.retries);
+      out.maxConcurrentPerHost = clampNumber(out.maxConcurrentPerHost, 1, 8, d.maxConcurrentPerHost);
       break;
+    case 'crawlers': {
+      out.autoDetect = !!out.autoDetect;
+      const domains: Record<string, string> = {};
+      if (out.domains && typeof out.domains === 'object' && !Array.isArray(out.domains)) {
+        for (const [host, id] of Object.entries(out.domains).slice(0, 500)) {
+          const h = String(host).trim().toLowerCase();
+          if (/^(\*\.)?[a-z0-9.-]+(:\d+)?$/.test(h) && typeof id === 'string' && /^[a-z][a-z0-9-]{1,40}$/.test(id)) domains[h] = id;
+        }
+      }
+      out.domains = domains;
+      break;
+    }
     case 'updates':
       out.intervalHours = clampNumber(out.intervalHours, 0, 24 * 14, d.intervalHours);
       out.concurrency = clampNumber(out.concurrency, 1, 4, d.concurrency);

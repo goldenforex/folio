@@ -407,6 +407,14 @@ export function handle(method: string, rawUrl: string, body: string, origin: str
   state.hits[p] = (state.hits[p] ?? 0) + 1;
   if (p === '/robots.txt') return { status: 200, type: 'text/plain', body: 'User-agent: *\nDisallow: /private/\n' };
   if (p.startsWith('/private/')) return html('<html><head><title>Private</title></head><body><p>Robots are asked not to read this page.</p></body></html>');
+  // A temporarily failing page: /flaky/<key>?fail=N answers HTTP <status> (default 503) to the
+  // first N requests for that key, then the page. Used to test retries with backoff.
+  const flaky = /^\/flaky\/([\w-]+)$/.exec(p);
+  if (flaky) {
+    const n = (state.hits[`flaky:${flaky[1]}`] = (state.hits[`flaky:${flaky[1]}`] ?? 0) + 1);
+    if (n <= Number(u.searchParams.get('fail') ?? 1)) return { status: Number(u.searchParams.get('status') ?? 503), type: 'text/html; charset=utf-8', body: '<html><head><title>Service unavailable</title></head><body><p>Try again later.</p></body></html>' };
+    return html(`<html><head><title>Flaky ${flaky[1]}</title></head><body><p>Served after ${n - 1} failures.</p></body></html>`);
+  }
   if (p === '/admin/publish' && method === 'POST') {
     const slug = u.searchParams.get('slug') ?? '';
     const count = Number(u.searchParams.get('count') ?? 1);

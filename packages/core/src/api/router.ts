@@ -85,6 +85,19 @@ export function createApiRouter(folio: Folio) {
     sources: sources.list().filter((s) => s.kind === 'declarative').map((s) => ({ id: s.id, name: s.name, enabled: s.enabled, lastError: s.lastError, broken: s.broken })),
   }));
 
+  /* website crawlers */
+  add('GET', '/crawlers', () => ({ crawlers: sources.crawlerList(), settings: settings.get().crawlers }));
+  // which crawler would read a URL, and why (nothing is installed)
+  add('POST', '/crawlers/detect', (c) => sources.previewCrawler(str(c.body?.url, 'url', 2000)));
+  add('PUT', '/crawlers/domains', (c) => {
+    const domains = c.body?.domains;
+    if (!domains || typeof domains !== 'object' || Array.isArray(domains)) throw bad('domains must be an object of host -> crawler id');
+    const known = new Set(sources.crawlers.list().map((k) => k.id));
+    const unknown = Object.values(domains).filter((id) => !known.has(String(id)));
+    if (unknown.length) throw bad(`Unknown crawler(s): ${[...new Set(unknown)].join(', ')}`);
+    return settings.update({ crawlers: { domains } }).crawlers;
+  });
+
   /* sources */
   add('GET', '/sources', () => sources.list());
   add('GET', '/sources/templates', () =>

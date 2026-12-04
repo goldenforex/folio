@@ -49,7 +49,16 @@ export async function extractChapterListAll(first: Page, load: PageLoader, rules
     const next = findNextPage(current, 'list', pag?.next);
     if (!next || visited.has(next)) break;
     visited.add(next);
-    const p = await load(next);
+    let p: Page;
+    try {
+      p = await load(next);
+    } catch (e) {
+      // keep what was found so far, and say the list may be incomplete
+      res.diagnostics.steps.push({ strategy: `page ${pages + 1}`, ok: false, detail: `${next}: ${(e as Error).message}` });
+      res.diagnostics.warnings.push(`Chapter list page ${pages + 1} could not be loaded (${(e as Error).message}); the chapter list may be incomplete.`);
+      res.diagnostics.paginationFailed = true;
+      break;
+    }
     const part = extractChapterList(p, { rules, pageOrder: true });
     res.diagnostics.steps.push({ strategy: `page ${pages + 1}`, ok: part.data.length > 0, detail: `${next}: ${part.data.length} chapters` });
     if (current !== first) current.dispose();

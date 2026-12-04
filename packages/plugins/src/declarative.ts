@@ -20,6 +20,7 @@ import {
 } from '@folio/engine';
 import { fillTemplate, listingRules, resolveTemplate, type ListingDefinition, type SourceDefinition } from './definition';
 import { ScriptSandbox } from './sandbox';
+import { hostMatches, normalizeSourceUrl } from './urls';
 import {
   SourceError,
   type FetchInit,
@@ -121,7 +122,17 @@ export class DeclarativeSource implements SourcePlugin {
 
   matches(url: string): boolean {
     const h = hostOf(url);
-    return !!h && (h === hostOf(this.definition.baseUrl) || (this.definition.hosts ?? []).some((x) => x.replace(/^www\./, '') === h));
+    return !!h && hostMatches(h, this.definition.baseUrl, [...(this.definition.hosts ?? []), ...(this.definition.urls?.aliases ?? [])]);
+  }
+
+  /** The canonical form of a novel or chapter URL under the definition's `urls` rules. */
+  normalizeUrl(url: string): string {
+    return normalizeSourceUrl(url, this.definition.urls, this.definition.baseUrl);
+  }
+
+  private canonical(refs: ChapterRef[]): ChapterRef[] {
+    // alternative formats of the same chapter URL collapse to one entry (orderChapters de-duplicates)
+    return orderChapters(refs.map((c) => ({ ...c, url: this.normalizeUrl(c.url) })), 'asc');
   }
 
   /** The definition's headers with {setting.KEY} filled in; empty values (an unset cookie) are left out. */
@@ -309,7 +320,7 @@ export class DeclarativeSource implements SourcePlugin {
         if (res.diagnostics) res.diagnostics.sources.script = hook;
       }
       if (!res) throw error;
-      res.data.url = url;
+      res.data.url = this.normalizeUrl(url);
       return res;
     } finally {
       page.dispose();
@@ -328,15 +339,23 @@ export class DeclarativeSource implements SourcePlugin {
     }
     const page = await c.page(target.url, { ...target.init, fresh: true });
     try {
+      const deferred: string[] = [];
       for (const hook of ['getChapterList', 'parseChapterList'] as const) {
         if (!this.sandbox?.has(hook)) continue;
-        const raw = hook === 'getChapterList' ? await this.sandbox.callAsync<any[]>(hook, c, page, novelUrl) : this.sandbox.call<any[]>(hook, page, page.url, novelUrl);
-        const ordered = orderChapters(normalizeChapters(raw, page.url), cl?.order ?? 'auto');
+        const raw = hook === 'getChapterList' ? await this.sandbox.callAsync<any[] | null>(hook, c, page, novelUrl) : this.sandbox.call<any[] | null>(hook, page, page.url, novelUrl);
+        // null/undefined: the hook has nothing special for this page and leaves it to the rules
+        if (raw === null || raw === undefined) {
+          deferred.push(hook);
+          continue;
+        }
+        const ordered = this.canonical(orderChapters(normalizeChapters(raw, page.url), cl?.order ?? 'auto'));
         if (!ordered.length) throw noChapters(page.url, hook);
-        return { data: ordered };
+        return { data: ordered, diagnostics: { url: page.url, operation: 'chapterList', steps: [{ strategy: `parser ${hook}`, ok: true, detail: `${ordered.length} chapters` }], warnings: [], sources: { chapters: `parser ${hook}` } } };
       }
       const res = await c.engine.chapterListAll(page, (u) => c.page(u, { ...target.init, fresh: true }), cl);
+      for (const hook of deferred) res.diagnostics.steps.unshift({ strategy: `parser ${hook}`, ok: false, detail: 'returned nothing for this page; used the rules' });
       if (!res.data.length) throw new ExtractionError('NO_CHAPTERS', 'No chapters were found for this novel.', res.diagnostics);
+      res.data = this.canonical(res.data);
       return res;
     } finally {
       page.dispose();

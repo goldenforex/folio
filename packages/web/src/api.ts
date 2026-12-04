@@ -361,6 +361,28 @@ export interface ReaderSettings {
   ttsContinue: boolean;
 }
 
+/** Which crawler read a novel that was opened from a link, and why (see SourceManager.selectCrawler). */
+export interface CrawlerChoice {
+  sourceId: string;
+  via: 'installed' | 'domain' | 'fingerprint' | 'universal';
+  crawler: { id: string; name: string } | null;
+  score: number;
+  evidence: string[];
+  candidates: Array<{ id: string; score: number }>;
+  created: boolean;
+  url: string;
+  fallback?: { from: string; code: string; message: string };
+}
+
+/** A one-line, human description of a crawler choice. */
+export function describeCrawlerChoice(c: CrawlerChoice): string {
+  if (c.fallback) return `The ${c.fallback.from} crawler could not read this site (${c.fallback.message.split('.')[0]}), so the automatic reader was used.`;
+  if (c.via === 'fingerprint') return `Recognised the ${c.crawler!.name} layout${c.created ? ' and set up a source for this site' : ''}.`;
+  if (c.via === 'domain') return `Read with the ${c.crawler!.name} crawler you mapped to this site.`;
+  if (c.via === 'universal') return 'No site-specific crawler matched; read with automatic extraction.';
+  return '';
+}
+
 export interface HomeData {
   continueReading: Array<HistoryEntry & { target: NovelDetail['continue'] }>;
   updates: UpdateEntry[];

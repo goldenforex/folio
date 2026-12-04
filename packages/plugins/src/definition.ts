@@ -10,6 +10,7 @@ import type { ChapterListRules, ChapterRules, ListingRules, NovelRules, NovelSta
 export type { FieldRule };
 import type { SettingDefinition } from './types';
 import { TEMPLATES } from './templates';
+import { validateUrlRules, type UrlRules } from './urls';
 
 export const DEFINITION_SCHEMA = 'folio-source/1';
 
@@ -111,6 +112,8 @@ export interface SourceDefinition {
   login?: LoginDefinition;
   /** Load this site's pages through a real browser by default (for JavaScript-rendered sites). */
   browser?: boolean;
+  /** URL normalisation: alias hosts, parameters to drop, rewrites, trailing slash (see urls.ts). */
+  urls?: UrlRules;
   /**
    * Sandboxed JavaScript. Synchronous parse hooks: parseSearch, parseListing, parseNovel,
    * parseChapterList, parseChapter, chapterListUrl. Asynchronous crawler hooks that may fetch:
@@ -260,6 +263,7 @@ export function validateDefinition(input: unknown): { definition?: SourceDefinit
     }
   }
   if (d.browser !== undefined && typeof d.browser !== 'boolean') errors.push('browser: true or false');
+  errors.push(...validateUrlRules(d.urls));
   if (d.script !== undefined) {
     if (typeof d.script !== 'string') errors.push('script: must be a string');
     else if (new TextEncoder().encode(d.script).length > MAX_SCRIPT_BYTES) errors.push(`script: larger than ${MAX_SCRIPT_BYTES / 1024} KB`);
@@ -272,7 +276,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 /** Lists that accumulate (like lncrawl's cleaner sets) instead of being replaced. */
-const CONCAT_KEYS = new Set(['remove', 'filters']);
+const CONCAT_KEYS = new Set(['remove', 'filters', 'stripParams', 'aliases', 'rewrite']);
 
 function merge(base: unknown, over: unknown, key = ''): unknown {
   if (over === undefined) return base;

@@ -112,6 +112,8 @@ export interface SourcePlugin {
   login?(ctx: SourceContext, username: string, password: string): Promise<void>;
   /** True when the URL belongs to this source (used to open pasted links). */
   matches(url: string): boolean;
+  /** The canonical form of a novel or chapter URL (alias hosts, tracking parameters...). */
+  normalizeUrl?(url: string): string;
   dispose?(): void;
 }
 

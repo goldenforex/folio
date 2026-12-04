@@ -17,9 +17,12 @@ import {
   type NovelSummary,
 } from '@folio/engine';
 import {
+  CrawlerRegistry,
   DeclarativeSource,
   SourceError,
   compareVersions,
+  normalizeHost,
+  normalizeSourceUrl,
   manifestFromDefinition,
   parseDefinition,
   validateDefinition,
@@ -105,6 +108,42 @@ export interface CallOptions {
   noRelogin?: boolean;
 }
 
+/** Which crawler reads a URL, and why. Returned when a novel is opened, and logged. */
+export interface CrawlerChoice {
+  /** The source that will read the URL. */
+  sourceId: string;
+  /**
+   * installed:   an installed source claims the URL's host
+   * domain:      the host is mapped to a crawler (Settings, or the crawler's own domain list)
+   * fingerprint: a page from the URL matches a crawler's layout
+   * universal:   no crawler applies; the universal extraction engine reads it
+   */
+  via: 'installed' | 'domain' | 'fingerprint' | 'universal';
+  crawler: { id: string; name: string } | null;
+  /** 1 for installed/domain, the layout score for fingerprint matches. */
+  score: number;
+  evidence: string[];
+  /** Every crawler whose layout markers matched, best first. */
+  candidates: Array<{ id: string; score: number }>;
+  /** A source was created for this site by this selection. */
+  created: boolean;
+  /** The URL in canonical form for the chosen source. */
+  url: string;
+  /** Why the dedicated crawler was not used after all (set by the caller on fallback). */
+  fallback?: { from: string; code: string; message: string };
+}
+
+export interface CrawlerSettings {
+  autoDetect: boolean;
+  domains: Record<string, string>;
+}
+
+/** Id of the source created for a site recognised by its layout. */
+export function detectedSourceId(url: string): string {
+  const host = normalizeHost(new URL(url).host).replace(/[^a-z0-9.-]/g, '-');
+  return `detected.${host}`.slice(0, 64).replace(/[.-]+$/, '');
+}
+
 function registrableHost(h: string): string {
   const parts = h.replace(/^www\./, '').split('.');
   return parts.length > 2 ? parts.slice(-2).join('.') : parts.join('.');
@@ -118,16 +157,189 @@ export class SourceManager {
   private windows = new Map<string, InteractiveWindow>();
   private browserCheck: { at: number; value: Promise<BrowserAvailability> } | null = null;
   readonly sessions: SessionService;
+  /** Website-specific crawlers and how one is chosen for a URL. */
+  readonly crawlers = new CrawlerRegistry();
 
   constructor(
     private readonly db: Database,
     private readonly fetcher: Fetcher,
     private readonly events: EventBus,
     private readonly bundled: BundledRepository | null,
-    private readonly browser: BrowserDriver | null = null
+    private readonly browser: BrowserDriver | null = null,
+    private readonly crawlerSettings: () => CrawlerSettings = () => ({ autoDetect: true, domains: {} })
   ) {
     this.sessions = new SessionService(db);
     this.registerBuiltin(new AutoSource());
+  }
+
+  /* ------------------------------------------------------------------------------------- */
+  /* Crawler selection                                                                     */
+  /* ------------------------------------------------------------------------------------- */
+
+  /**
+   * Choose the crawler for a pasted URL: an installed source that claims it, else a crawler the
+   * host is mapped to, else a crawler whose layout fingerprint matches the page, else the
+   * universal engine. A crawler chosen by mapping or fingerprint is installed as an ordinary
+   * source ("detected.<host>", origin "detected") so updates, downloads and sign-in work for it.
+   * Every selection is written to the source's extraction log.
+   */
+  async selectCrawler(rawUrl: string): Promise<CrawlerChoice> {
+    const url = normalizeSourceUrl(rawUrl, undefined);
+    const installed = await this.findForUrl(url);
+    if (installed) {
+      const plugin = await this.get(installed);
+      const def = (plugin as DeclarativeSource).definition;
+      const crawler = def?.extends ? this.crawlers.get(def.extends) : undefined;
+      const choice: CrawlerChoice = {
+        sourceId: installed,
+        via: 'installed',
+        crawler: crawler ? { id: crawler.id, name: crawler.name } : null,
+        score: 1,
+        evidence: [`${plugin.manifest.name} claims ${new URL(url).host}`],
+        candidates: [],
+        created: false,
+        url: plugin.normalizeUrl?.(url) ?? url,
+      };
+      this.logChoice(choice);
+      return choice;
+    }
+
+    const cfg = this.crawlerSettings();
+    this.crawlers.setDomainMap(cfg.domains);
+    let selection = this.crawlers.select(url);
+    let lang = 'en';
+    const notes: string[] = [];
+    if (!selection.crawler && cfg.autoDetect) {
+      try {
+        const res = await this.fetcher.fetchText(url);
+        const page = engine.parse(res.text, res.url);
+        try {
+          selection = this.crawlers.select(url, page);
+          const htmlLang = (page.document.documentElement.getAttribute('lang') ?? '').trim();
+          const m = /^([a-z]{2,3})(-[A-Za-z0-9]{2,8})?/.exec(htmlLang.toLowerCase());
+          if (m) lang = m[1];
+        } finally {
+          page.dispose();
+        }
+      } catch (e) {
+        // the page could not be read; the universal source will report the reason when it tries
+        notes.push(`The page could not be inspected to recognise its layout: ${(e as Error).message}`);
+      }
+    } else if (!selection.crawler) notes.push('Layout recognition is turned off in Settings.');
+
+    if (selection.crawler) {
+      const c = selection.crawler;
+      const { id, created } = await this.ensureDetectedSource(c.id, url, lang, selection.evidence);
+      const plugin = await this.get(id);
+      const choice: CrawlerChoice = {
+        sourceId: id,
+        via: selection.reason === 'domain' ? 'domain' : 'fingerprint',
+        crawler: { id: c.id, name: c.name },
+        score: selection.score,
+        evidence: selection.evidence,
+        candidates: selection.candidates,
+        created,
+        url: plugin.normalizeUrl?.(url) ?? url,
+      };
+      this.logChoice(choice);
+      return choice;
+    }
+    const choice: CrawlerChoice = { sourceId: AUTO_SOURCE_ID, via: 'universal', crawler: null, score: selection.score, evidence: [...selection.evidence, ...notes], candidates: selection.candidates, created: false, url };
+    this.logChoice(choice);
+    return choice;
+  }
+
+  /** Which crawler would read a URL, and why, without installing or logging anything. */
+  async previewCrawler(rawUrl: string): Promise<{ via: CrawlerChoice['via']; sourceId: string | null; crawler: { id: string; name: string } | null; score: number; evidence: string[]; candidates: Array<{ id: string; score: number }> }> {
+    const url = normalizeSourceUrl(rawUrl, undefined);
+    const installed = await this.findForUrl(url);
+    if (installed) return { via: 'installed', sourceId: installed, crawler: null, score: 1, evidence: [`${this.info(installed)?.name} claims this site`], candidates: [] };
+    const cfg = this.crawlerSettings();
+    this.crawlers.setDomainMap(cfg.domains);
+    let selection = this.crawlers.select(url);
+    if (!selection.crawler) {
+      const res = await this.fetcher.fetchText(url);
+      const page = engine.parse(res.text, res.url);
+      try {
+        selection = this.crawlers.select(url, page);
+      } finally {
+        page.dispose();
+      }
+    }
+    const c = selection.crawler;
+    const via: CrawlerChoice['via'] = !c ? 'universal' : selection.reason === 'domain' ? 'domain' : 'fingerprint';
+    return { via, sourceId: c ? null : AUTO_SOURCE_ID, crawler: c ? { id: c.id, name: c.name } : null, score: selection.score, evidence: selection.evidence, candidates: selection.candidates };
+  }
+
+  /** Install (once) a source for a site that extends the given crawler. */
+  private async ensureDetectedSource(crawlerId: string, url: string, lang: string, evidence: string[]): Promise<{ id: string; created: boolean }> {
+    const id = detectedSourceId(url);
+    if (this.info(id)) return { id, created: false };
+    const u = new URL(url);
+    const crawler = this.crawlers.get(crawlerId)!;
+    const host = normalizeHost(u.host);
+    const def = {
+      schema: 'folio-source/1',
+      id,
+      name: `${host} (${crawler.name})`.slice(0, 80),
+      baseUrl: `${u.protocol}//${u.host}`,
+      lang,
+      version: '1.0.0',
+      extends: crawler.id,
+      description: `Created automatically: ${host} uses the ${crawler.name} layout (${evidence.slice(0, 4).join('; ')}). Edit the definition to adjust it.`.slice(0, 500),
+    };
+    await this.install(JSON.stringify(def, null, 2), 'detected');
+    return { id, created: true };
+  }
+
+  /**
+   * Remove a source this selection created, when the dedicated crawler could not read the site
+   * at all and the universal engine is used instead. Sources with novels are kept.
+   */
+  discardDetected(id: string): boolean {
+    const row = this.db.get<any>('SELECT origin FROM sources WHERE id = ?', id);
+    if (row?.origin !== 'detected') return false;
+    if (this.db.get('SELECT 1 FROM novels WHERE source_id = ? LIMIT 1', id)) return false;
+    this.uninstall(id);
+    return true;
+  }
+
+  /** The canonical form of a URL for a source (its `urls` rules), or the URL itself. */
+  async normalizeUrl(id: string, url: string): Promise<string> {
+    try {
+      const p = await this.get(id);
+      return p.normalizeUrl?.(url) ?? url;
+    } catch {
+      return url;
+    }
+  }
+
+  /** Record a selection (or a fallback) in the chosen source's extraction log. */
+  logChoice(choice: CrawlerChoice): void {
+    const what = choice.crawler ? `${choice.crawler.name} crawler` : 'universal extraction engine';
+    const why =
+      choice.via === 'installed' ? 'an installed source claims this site'
+        : choice.via === 'domain' ? 'the site is mapped to this crawler'
+          : choice.via === 'fingerprint' ? `the page matches its layout (score ${choice.score})`
+            : 'no crawler matched';
+    const fb = choice.fallback ? ` Fell back from ${choice.fallback.from}: ${choice.fallback.code} ${choice.fallback.message}` : '';
+    this.log(choice.sourceId, 'select', choice.url, true, choice.fallback ? 'FALLBACK' : `SELECT_${choice.via.toUpperCase()}`, `Using the ${what}: ${why}.${choice.evidence.length ? ` Evidence: ${choice.evidence.slice(0, 6).join('; ')}.` : ''}${fb}`);
+  }
+
+  /** The built-in crawlers and the current host mappings, for the API. */
+  crawlerList(): Array<{ id: string; name: string; description: string; domains: string[]; markers: string[]; threshold: number }> {
+    const map = this.crawlerSettings().domains;
+    return this.crawlers.list().map((c) => {
+      const fp = c.fingerprint;
+      return {
+        id: c.id,
+        name: c.name,
+        description: c.description,
+        domains: [...c.domains, ...Object.entries(map).filter(([, id]) => id === c.id).map(([h]) => h)],
+        markers: [...(fp.selectors ?? []).map(([s]) => s), ...(fp.html ?? []).map(([r]) => `/${r}/`), ...(fp.url ?? []).map(([r]) => `URL /${r}/`), ...(fp.counts ?? []).map(([s, n]) => `${n}+ × ${s}`)],
+        threshold: fp.threshold ?? 0.6,
+      };
+    });
   }
 
   /* ------------------------------------------------------------------------------------- */
@@ -547,7 +759,18 @@ export class SourceManager {
       ]);
       const diagnostics = (result as any)?.diagnostics as Diagnostics | undefined;
       this.db.run('UPDATE sources SET last_ok_at = ? WHERE id = ?', now(), sourceId);
-      if (diagnostics?.warnings?.length) this.log(sourceId, operation, url, true, 'WARN', diagnostics.warnings.join(' '), diagnostics, Date.now() - started);
+      const ms = Date.now() - started;
+      if (diagnostics?.fallbacks?.length) {
+        // the result is fine, but the source's own selectors missed: the site probably changed
+        const parts = diagnostics.fallbacks.map((f) => `${f.field} (rule ${f.rule} → ${f.used})`).join(', ');
+        this.log(sourceId, operation, url, true, 'STRUCTURE_CHANGED', `The source's rules no longer match for ${parts}; the universal engine filled in. The site may have changed its layout.`, diagnostics, ms);
+      } else if (diagnostics?.paginationFailed) {
+        this.log(sourceId, operation, url, true, 'PAGINATION_FAILED', diagnostics.warnings.join(' '), diagnostics, ms);
+      } else if (diagnostics?.warnings?.length) {
+        this.log(sourceId, operation, url, true, 'WARN', diagnostics.warnings.join(' '), diagnostics, ms);
+      } else {
+        this.log(sourceId, operation, url, true, 'OK', null, undefined, ms);
+      }
       return result;
     } catch (e) {
       const c = this.classify(e);
