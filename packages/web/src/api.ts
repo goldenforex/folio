@@ -335,7 +335,9 @@ export interface HistoryEntry {
 }
 
 export interface Settings {
-  network: { allowedPrivateHosts: string[]; respectRobots: boolean; timeoutSeconds: number; requestsPerSecond: number; cacheTtlMinutes: number; maxMegabytes: number; userAgent: string };
+  network: { allowedPrivateHosts: string[]; respectRobots: boolean; timeoutSeconds: number; requestsPerSecond: number; cacheTtlMinutes: number; maxMegabytes: number; userAgent: string; retries: number; maxConcurrentPerHost: number };
+  crawlers: { autoDetect: boolean; domains: Record<string, string>; validationThreshold: number; minChapterWords: number; autoRepair: boolean };
+  ai: { enabled: boolean; provider: 'anthropic' | 'openai-compatible'; model: string; baseUrl: string; effort: 'low' | 'medium' | 'high'; maxTokensPerRequest: number; dailyTokenLimit: number; maxCallsPerTask: number; timeoutSeconds: number };
   updates: { intervalHours: number; autoDownload: boolean; notify: boolean; concurrency: number; lastRunAt: string | null };
   downloads: { concurrency: number; retries: number };
   cache: { maxCachedChapters: number };
@@ -359,6 +361,28 @@ export interface ReaderSettings {
   ttsRate: number;
   ttsVoice: string;
   ttsContinue: boolean;
+}
+
+/** Which crawler read a novel that was opened from a link, and why (see SourceManager.selectCrawler). */
+export interface CrawlerChoice {
+  sourceId: string;
+  via: 'installed' | 'domain' | 'fingerprint' | 'universal';
+  crawler: { id: string; name: string } | null;
+  score: number;
+  evidence: string[];
+  candidates: Array<{ id: string; score: number }>;
+  created: boolean;
+  url: string;
+  fallback?: { from: string; code: string; message: string };
+}
+
+/** A one-line, human description of a crawler choice. */
+export function describeCrawlerChoice(c: CrawlerChoice): string {
+  if (c.fallback) return `The ${c.fallback.from} crawler could not read this site (${c.fallback.message.split('.')[0]}), so the automatic reader was used.`;
+  if (c.via === 'fingerprint') return `Recognised the ${c.crawler!.name} layout${c.created ? ' and set up a source for this site' : ''}.`;
+  if (c.via === 'domain') return `Read with the ${c.crawler!.name} crawler you mapped to this site.`;
+  if (c.via === 'universal') return 'No site-specific crawler matched; read with automatic extraction.';
+  return '';
 }
 
 export interface HomeData {

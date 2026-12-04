@@ -180,6 +180,13 @@ export interface Diagnostics {
   warnings: string[];
   /** Which strategy produced each field. */
   sources: Record<string, string>;
+  /**
+   * Fields where the source's own rule failed and the universal engine filled in the value.
+   * The result is still usable, but the site has probably changed its layout.
+   */
+  fallbacks?: Array<{ field: string; rule: string; used: string; reason: string }>;
+  /** A later page of a paginated chapter list could not be loaded; the list may be incomplete. */
+  paginationFailed?: boolean;
   durationMs?: number;
 }
 

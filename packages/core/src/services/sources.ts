@@ -17,9 +17,12 @@ import {
   type NovelSummary,
 } from '@folio/engine';
 import {
+  CrawlerRegistry,
   DeclarativeSource,
   SourceError,
   compareVersions,
+  normalizeHost,
+  normalizeSourceUrl,
   manifestFromDefinition,
   parseDefinition,
   validateDefinition,
@@ -39,6 +42,8 @@ import { Fetcher, FetchError, type RequestSession } from '../net/fetcher';
 import type { BrowserAvailability, BrowserDriver, BrowserMode, InteractiveWindow } from '../net/browser';
 import { SessionService, type SessionInfo } from './sessions';
 import { AutoSource, AUTO_SOURCE_ID } from './auto-source';
+import type { PageSnapshot, SnapshotMode } from '../builder/snapshot';
+import { sha256Hex } from '../util/bytes';
 
 /** Read-only access to the repository that ships with the app (files on disk, or bundled assets). */
 export interface BundledRepository {
@@ -105,6 +110,60 @@ export interface CallOptions {
   noRelogin?: boolean;
 }
 
+/** Which crawler reads a URL, and why. Returned when a novel is opened, and logged. */
+export interface CrawlerChoice {
+  /** The source that will read the URL. */
+  sourceId: string;
+  /**
+   * installed:   an installed source claims the URL's host
+   * domain:      the host is mapped to a crawler (Settings, or the crawler's own domain list)
+   * fingerprint: a page from the URL matches a crawler's layout
+   * universal:   no crawler applies; the universal extraction engine reads it
+   */
+  via: 'installed' | 'domain' | 'fingerprint' | 'universal';
+  crawler: { id: string; name: string } | null;
+  /** 1 for installed/domain, the layout score for fingerprint matches. */
+  score: number;
+  evidence: string[];
+  /** Every crawler whose layout markers matched, best first. */
+  candidates: Array<{ id: string; score: number }>;
+  /** A source was created for this site by this selection. */
+  created: boolean;
+  /** The URL in canonical form for the chosen source. */
+  url: string;
+  /** Why the dedicated crawler was not used after all (set by the caller on fallback). */
+  fallback?: { from: string; code: string; message: string };
+}
+
+export interface CrawlerSettings {
+  autoDetect: boolean;
+  domains: Record<string, string>;
+}
+
+/** Id of the source created for a site recognised by its layout. */
+export function detectedSourceId(url: string): string {
+  const host = normalizeHost(new URL(url).host).replace(/[^a-z0-9.-]/g, '-');
+  return `detected.${host}`.slice(0, 64).replace(/[.-]+$/, '');
+}
+
+/**
+ * A short description of a successful call for the log (chapter count, words), and whether a
+ * chapter list looks out of reading order (more than a tenth of the numbered steps go backwards).
+ */
+export function summarizeResult(operation: string, result: unknown): { text: string; suspectOrder?: string } {
+  const data = (result as any)?.data;
+  if (operation === 'chapters' && Array.isArray(data)) {
+    const nums = data.map((c: any) => c?.number).filter((n: unknown): n is number => typeof n === 'number');
+    let back = 0;
+    for (let i = 1; i < nums.length; i++) if (nums[i] < nums[i - 1]) back++;
+    const suspect = nums.length >= 5 && back / (nums.length - 1) > 0.1 ? `chapter numbers go backwards ${back} times in ${nums.length}` : undefined;
+    return { text: `chapters=${data.length}`, suspectOrder: suspect };
+  }
+  if (operation === 'chapter' && data && typeof data.wordCount === 'number') return { text: `words=${data.wordCount} paragraphs=${data.paragraphs}` };
+  if (operation === 'novel' && data?.title) return { text: `title=${String(data.title).slice(0, 80)}` };
+  return { text: '' };
+}
+
 function registrableHost(h: string): string {
   const parts = h.replace(/^www\./, '').split('.');
   return parts.length > 2 ? parts.slice(-2).join('.') : parts.join('.');
@@ -118,16 +177,218 @@ export class SourceManager {
   private windows = new Map<string, InteractiveWindow>();
   private browserCheck: { at: number; value: Promise<BrowserAvailability> } | null = null;
   readonly sessions: SessionService;
+  /** Website-specific crawlers and how one is chosen for a URL. */
+  readonly crawlers = new CrawlerRegistry();
 
   constructor(
     private readonly db: Database,
     private readonly fetcher: Fetcher,
     private readonly events: EventBus,
     private readonly bundled: BundledRepository | null,
-    private readonly browser: BrowserDriver | null = null
+    private readonly browser: BrowserDriver | null = null,
+    private readonly crawlerSettings: () => CrawlerSettings = () => ({ autoDetect: true, domains: {} })
   ) {
     this.sessions = new SessionService(db);
     this.registerBuiltin(new AutoSource());
+  }
+
+  /* ------------------------------------------------------------------------------------- */
+  /* Crawler selection                                                                     */
+  /* ------------------------------------------------------------------------------------- */
+
+  /**
+   * Choose the crawler for a pasted URL: an installed source that claims it, else a crawler the
+   * host is mapped to, else a crawler whose layout fingerprint matches the page, else the
+   * universal engine. A crawler chosen by mapping or fingerprint is installed as an ordinary
+   * source ("detected.<host>", origin "detected") so updates, downloads and sign-in work for it.
+   * Every selection is written to the source's extraction log.
+   */
+  async selectCrawler(rawUrl: string): Promise<CrawlerChoice> {
+    const url = normalizeSourceUrl(rawUrl, undefined);
+    const installed = await this.findForUrl(url);
+    if (installed) {
+      const plugin = await this.get(installed);
+      const def = (plugin as DeclarativeSource).definition;
+      const crawler = def?.extends ? this.crawlers.get(def.extends) : undefined;
+      const choice: CrawlerChoice = {
+        sourceId: installed,
+        via: 'installed',
+        crawler: crawler ? { id: crawler.id, name: crawler.name } : null,
+        score: 1,
+        evidence: [`${plugin.manifest.name} claims ${new URL(url).host}`],
+        candidates: [],
+        created: false,
+        url: plugin.normalizeUrl?.(url) ?? url,
+      };
+      this.logChoice(choice);
+      return choice;
+    }
+
+    const cfg = this.crawlerSettings();
+    this.crawlers.setDomainMap(cfg.domains);
+    let selection = this.crawlers.select(url);
+    let lang = 'en';
+    const notes: string[] = [];
+    if (!selection.crawler && cfg.autoDetect) {
+      try {
+        const res = await this.fetcher.fetchText(url);
+        const page = engine.parse(res.text, res.url);
+        try {
+          selection = this.crawlers.select(url, page);
+          const htmlLang = (page.document.documentElement.getAttribute('lang') ?? '').trim();
+          const m = /^([a-z]{2,3})(-[A-Za-z0-9]{2,8})?/.exec(htmlLang.toLowerCase());
+          if (m) lang = m[1];
+        } finally {
+          page.dispose();
+        }
+      } catch (e) {
+        // the page could not be read; the universal source will report the reason when it tries
+        notes.push(`The page could not be inspected to recognise its layout: ${(e as Error).message}`);
+      }
+    } else if (!selection.crawler) notes.push('Layout recognition is turned off in Settings.');
+
+    if (selection.crawler) {
+      const c = selection.crawler;
+      const { id, created } = await this.ensureDetectedSource(c.id, url, lang, selection.evidence);
+      const plugin = await this.get(id);
+      const choice: CrawlerChoice = {
+        sourceId: id,
+        via: selection.reason === 'domain' ? 'domain' : 'fingerprint',
+        crawler: { id: c.id, name: c.name },
+        score: selection.score,
+        evidence: selection.evidence,
+        candidates: selection.candidates,
+        created,
+        url: plugin.normalizeUrl?.(url) ?? url,
+      };
+      this.logChoice(choice);
+      return choice;
+    }
+    const choice: CrawlerChoice = { sourceId: AUTO_SOURCE_ID, via: 'universal', crawler: null, score: selection.score, evidence: [...selection.evidence, ...notes], candidates: selection.candidates, created: false, url };
+    this.logChoice(choice);
+    return choice;
+  }
+
+  /**
+   * Run operations with a definition that is not installed (a build candidate, a proposed repair)
+   * under the same rules as installed sources: fetches only to its own hosts, through the safe
+   * fetcher (SSRF policy, robots.txt, rate limits, size caps), scripts in the sandbox, with a
+   * time limit. With a snapshot, pages are recorded and/or replayed (see PageSnapshot).
+   */
+  async trial<T>(
+    def: SourceDefinition,
+    fn: (plugin: DeclarativeSource, ctx: SourceContext) => Promise<T>,
+    opts: { snapshot?: PageSnapshot; mode?: SnapshotMode; timeoutMs?: number; counter?: { requests: number }; fresh?: boolean } = {}
+  ): Promise<T> {
+    const src = await DeclarativeSource.create(def, { scriptTimeoutMs: 5000 });
+    const info = { id: def.id, name: def.name, settings: {} } as InstalledSource;
+    const ctrl = new AbortController();
+    const timeoutMs = opts.timeoutMs ?? 180_000;
+    const timer = setTimeout(() => ctrl.abort(new Error('timeout')), timeoutMs);
+    const base = this.context(src, info, { signal: ctrl.signal, fresh: opts.fresh }, 'off', opts.counter);
+    const ctx = opts.snapshot ? opts.snapshot.wrap(base, opts.mode ?? 'record') : base;
+    try {
+      return await Promise.race([
+        fn(src, ctx),
+        new Promise<never>((_, reject) => ctrl.signal.addEventListener('abort', () => reject(new SourceCallError(def.id, 'trial', 'TIMEOUT', `The test did not finish within ${timeoutMs / 1000} s.`)), { once: true })),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      src.dispose();
+    }
+  }
+
+  /** Which crawler would read a URL, and why, without installing or logging anything. */
+  async previewCrawler(rawUrl: string): Promise<{ via: CrawlerChoice['via']; sourceId: string | null; crawler: { id: string; name: string } | null; score: number; evidence: string[]; candidates: Array<{ id: string; score: number }> }> {
+    const url = normalizeSourceUrl(rawUrl, undefined);
+    const installed = await this.findForUrl(url);
+    if (installed) return { via: 'installed', sourceId: installed, crawler: null, score: 1, evidence: [`${this.info(installed)?.name} claims this site`], candidates: [] };
+    const cfg = this.crawlerSettings();
+    this.crawlers.setDomainMap(cfg.domains);
+    let selection = this.crawlers.select(url);
+    if (!selection.crawler) {
+      const res = await this.fetcher.fetchText(url);
+      const page = engine.parse(res.text, res.url);
+      try {
+        selection = this.crawlers.select(url, page);
+      } finally {
+        page.dispose();
+      }
+    }
+    const c = selection.crawler;
+    const via: CrawlerChoice['via'] = !c ? 'universal' : selection.reason === 'domain' ? 'domain' : 'fingerprint';
+    return { via, sourceId: c ? null : AUTO_SOURCE_ID, crawler: c ? { id: c.id, name: c.name } : null, score: selection.score, evidence: selection.evidence, candidates: selection.candidates };
+  }
+
+  /** Install (once) a source for a site that extends the given crawler. */
+  private async ensureDetectedSource(crawlerId: string, url: string, lang: string, evidence: string[]): Promise<{ id: string; created: boolean }> {
+    const id = detectedSourceId(url);
+    if (this.info(id)) return { id, created: false };
+    const u = new URL(url);
+    const crawler = this.crawlers.get(crawlerId)!;
+    const host = normalizeHost(u.host);
+    const def = {
+      schema: 'folio-source/1',
+      id,
+      name: `${host} (${crawler.name})`.slice(0, 80),
+      baseUrl: `${u.protocol}//${u.host}`,
+      lang,
+      version: '1.0.0',
+      extends: crawler.id,
+      description: `Created automatically: ${host} uses the ${crawler.name} layout (${evidence.slice(0, 4).join('; ')}). Edit the definition to adjust it.`.slice(0, 500),
+    };
+    await this.install(JSON.stringify(def, null, 2), 'detected');
+    return { id, created: true };
+  }
+
+  /**
+   * Remove a source this selection created, when the dedicated crawler could not read the site
+   * at all and the universal engine is used instead. Sources with novels are kept.
+   */
+  discardDetected(id: string): boolean {
+    const row = this.db.get<any>('SELECT origin FROM sources WHERE id = ?', id);
+    if (row?.origin !== 'detected') return false;
+    if (this.db.get('SELECT 1 FROM novels WHERE source_id = ? LIMIT 1', id)) return false;
+    this.uninstall(id);
+    return true;
+  }
+
+  /** The canonical form of a URL for a source (its `urls` rules), or the URL itself. */
+  async normalizeUrl(id: string, url: string): Promise<string> {
+    try {
+      const p = await this.get(id);
+      return p.normalizeUrl?.(url) ?? url;
+    } catch {
+      return url;
+    }
+  }
+
+  /** Record a selection (or a fallback) in the chosen source's extraction log. */
+  logChoice(choice: CrawlerChoice): void {
+    const what = choice.crawler ? `${choice.crawler.name} crawler` : 'universal extraction engine';
+    const why =
+      choice.via === 'installed' ? 'an installed source claims this site'
+        : choice.via === 'domain' ? 'the site is mapped to this crawler'
+          : choice.via === 'fingerprint' ? `the page matches its layout (score ${choice.score})`
+            : 'no crawler matched';
+    const fb = choice.fallback ? ` Fell back from ${choice.fallback.from}: ${choice.fallback.code} ${choice.fallback.message}` : '';
+    this.log(choice.sourceId, 'select', choice.url, true, choice.fallback ? 'FALLBACK' : `SELECT_${choice.via.toUpperCase()}`, `Using the ${what}: ${why}.${choice.evidence.length ? ` Evidence: ${choice.evidence.slice(0, 6).join('; ')}.` : ''}${fb}`);
+  }
+
+  /** The built-in crawlers and the current host mappings, for the API. */
+  crawlerList(): Array<{ id: string; name: string; description: string; domains: string[]; markers: string[]; threshold: number }> {
+    const map = this.crawlerSettings().domains;
+    return this.crawlers.list().map((c) => {
+      const fp = c.fingerprint;
+      return {
+        id: c.id,
+        name: c.name,
+        description: c.description,
+        domains: [...c.domains, ...Object.entries(map).filter(([, id]) => id === c.id).map(([h]) => h)],
+        markers: [...(fp.selectors ?? []).map(([s]) => s), ...(fp.html ?? []).map(([r]) => `/${r}/`), ...(fp.url ?? []).map(([r]) => `URL /${r}/`), ...(fp.counts ?? []).map(([s, n]) => `${n}+ × ${s}`)],
+        threshold: fp.threshold ?? 0.6,
+      };
+    });
   }
 
   /* ------------------------------------------------------------------------------------- */
@@ -454,7 +715,7 @@ export class SourceManager {
   /* Calling plugins                                                                       */
   /* ------------------------------------------------------------------------------------- */
 
-  private context(plugin: SourcePlugin, info: InstalledSource, opts: CallOptions, browserMode: BrowserMode = 'off'): SourceContext {
+  private context(plugin: SourcePlugin, info: InstalledSource, opts: CallOptions, browserMode: BrowserMode = 'off', counter?: { requests: number }): SourceContext {
     const m = plugin.manifest;
     const intervalMs = m.rateLimit ? Math.ceil((m.rateLimit.perSeconds * 1000) / m.rateLimit.requests) : undefined;
     const settings: Record<string, unknown> = {};
@@ -487,6 +748,7 @@ export class SourceManager {
           throw new FetchError('INVALID_URL', `${m.name} tried to fetch ${new URL(url).host}, which is not one of its hosts. Add it to the source's "hosts" list if that is intended.`, url);
         }
       }
+      if (counter) counter.requests++;
       return this.fetcher.fetchText(url, { ...init, fresh: init.fresh ?? opts.fresh, signal: opts.signal, intervalMs, referer, session });
     };
     return {
@@ -505,11 +767,11 @@ export class SourceManager {
     };
   }
 
-  private log(sourceId: string, operation: string, url: string | null, ok: boolean, code: string | null, message: string | null, diagnostics?: Diagnostics, ms?: number): void {
+  private log(sourceId: string, operation: string, url: string | null, ok: boolean, code: string | null, message: string | null, diagnostics?: Diagnostics, ms?: number, requests?: number): void {
     try {
       this.db.run(
-        'INSERT INTO extraction_logs (source_id, operation, url, ok, code, message, diagnostics, duration_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        sourceId, operation, url, ok ? 1 : 0, code, message?.slice(0, 2000) ?? null, diagnostics ? JSON.stringify(diagnostics) : null, ms ?? null, now()
+        'INSERT INTO extraction_logs (source_id, operation, url, ok, code, message, diagnostics, duration_ms, requests, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        sourceId, operation, url, ok ? 1 : 0, code, message?.slice(0, 2000) ?? null, diagnostics ? JSON.stringify(diagnostics) : null, ms ?? null, requests ?? null, now()
       );
       // keep the log bounded per source
       this.db.run('DELETE FROM extraction_logs WHERE source_id = ? AND id NOT IN (SELECT id FROM extraction_logs WHERE source_id = ? ORDER BY id DESC LIMIT 300)', sourceId, sourceId);
@@ -532,6 +794,7 @@ export class SourceManager {
     if (!info) throw new SourceCallError(sourceId, operation, 'NOT_INSTALLED', `The source "${sourceId}" is not installed. Install it from Extensions to fetch new content; downloaded chapters remain readable.`);
     if (!info.enabled) throw new SourceCallError(sourceId, operation, 'DISABLED', `${info.name} is disabled. Enable it in Extensions.`);
     const started = Date.now();
+    const counter = { requests: 0 };
     const plugin = await this.get(sourceId);
     const browserMode = await this.effectiveBrowserMode(sourceId, plugin);
     const ctrl = new AbortController();
@@ -540,14 +803,28 @@ export class SourceManager {
     const signal = opts.signal ? AbortSignal.any([opts.signal, ctrl.signal]) : ctrl.signal;
     try {
       const result = await Promise.race([
-        fn(plugin, this.context(plugin, info, { ...opts, signal }, browserMode)),
+        fn(plugin, this.context(plugin, info, { ...opts, signal }, browserMode, counter)),
         new Promise<never>((_, reject) =>
           signal.addEventListener('abort', () => reject(opts.signal?.aborted ? new FetchError('ABORTED', 'Cancelled.', url ?? '') : new SourceCallError(sourceId, operation, 'TIMEOUT', `${info.name} did not finish ${operation} within ${timeoutMs / 1000} s.`)), { once: true })
         ),
       ]);
       const diagnostics = (result as any)?.diagnostics as Diagnostics | undefined;
       this.db.run('UPDATE sources SET last_ok_at = ? WHERE id = ?', now(), sourceId);
-      if (diagnostics?.warnings?.length) this.log(sourceId, operation, url, true, 'WARN', diagnostics.warnings.join(' '), diagnostics, Date.now() - started);
+      const ms = Date.now() - started;
+      const summary = summarizeResult(operation, result);
+      if (diagnostics?.fallbacks?.length) {
+        // the result is fine, but the source's own selectors missed: the site probably changed
+        const parts = diagnostics.fallbacks.map((f) => `${f.field} (rule ${f.rule} → ${f.used})`).join(', ');
+        this.log(sourceId, operation, url, true, 'STRUCTURE_CHANGED', `The source's rules no longer match for ${parts}; the universal engine filled in. The site may have changed its layout.`, diagnostics, ms, counter.requests);
+      } else if (diagnostics?.paginationFailed) {
+        this.log(sourceId, operation, url, true, 'PAGINATION_FAILED', diagnostics.warnings.join(' '), diagnostics, ms, counter.requests);
+      } else if (summary.suspectOrder) {
+        this.log(sourceId, operation, url, true, 'ORDER_SUSPECT', `The chapter list is not in reading order: ${summary.suspectOrder}.`, diagnostics, ms, counter.requests);
+      } else if (diagnostics?.warnings?.length) {
+        this.log(sourceId, operation, url, true, 'WARN', `${summary.text} ${diagnostics.warnings.join(' ')}`.trim(), diagnostics, ms, counter.requests);
+      } else {
+        this.log(sourceId, operation, url, true, 'OK', summary.text || null, undefined, ms, counter.requests);
+      }
       return result;
     } catch (e) {
       const c = this.classify(e);
@@ -565,7 +842,7 @@ export class SourceManager {
         if (ok) return this.call(sourceId, operation, url, fn, { ...opts, noRelogin: true });
       }
       if (c.code !== 'ABORTED') {
-        this.log(sourceId, operation, c.url ?? url, false, c.code, c.message, c.diagnostics, Date.now() - started);
+        this.log(sourceId, operation, c.url ?? url, false, c.code, c.message, c.diagnostics, Date.now() - started, counter.requests);
         this.db.run('UPDATE sources SET last_error = ?, last_error_at = ? WHERE id = ?', `${operation}: ${c.message}`.slice(0, 500), now(), sourceId);
       }
       throw new SourceCallError(sourceId, operation, c.code, c.message, c.diagnostics, c.url ?? url ?? undefined);
@@ -604,10 +881,10 @@ export class SourceManager {
     return this.call(id, 'chapter', url, (p, ctx) => p.chapter(ctx, url, knownTitle), opts);
   }
 
-  logs(id: string, limit = 100): Array<{ id: number; operation: string; url: string | null; ok: boolean; code: string | null; message: string | null; diagnostics: Diagnostics | null; durationMs: number | null; createdAt: string }> {
+  logs(id: string, limit = 100): Array<{ id: number; operation: string; url: string | null; ok: boolean; code: string | null; message: string | null; diagnostics: Diagnostics | null; durationMs: number | null; requests: number | null; createdAt: string }> {
     return this.db
       .all<any>('SELECT * FROM extraction_logs WHERE source_id = ? ORDER BY id DESC LIMIT ?', id, limit)
-      .map((r) => ({ id: r.id, operation: r.operation, url: r.url, ok: !!r.ok, code: r.code, message: r.message, diagnostics: json(r.diagnostics, null), durationMs: r.duration_ms, createdAt: r.created_at }));
+      .map((r) => ({ id: r.id, operation: r.operation, url: r.url, ok: !!r.ok, code: r.code, message: r.message, diagnostics: json(r.diagnostics, null), durationMs: r.duration_ms, requests: r.requests ?? null, createdAt: r.created_at }));
   }
 
   clearLogs(id: string): void {
@@ -726,6 +1003,13 @@ export class SourceManager {
       text = this.bundled!.file(entry.file);
     } else {
       text = (await this.fetcher.fetchText(new URL(entry.file, repo).toString(), { fresh: true })).text;
+    }
+    // integrity: an index that publishes a hash gets exactly that file, or nothing
+    if (entry.sha256) {
+      const actual = await sha256Hex(text);
+      if (actual.toLowerCase() !== entry.sha256.toLowerCase()) {
+        throw new SourceCallError(id, 'install', 'INTEGRITY', `The downloaded definition of ${id} does not match the SHA-256 published in the repository index; it was not installed.`);
+      }
     }
     return this.install(text, repo === 'bundled' ? 'bundled' : `repository:${repo}`);
   }

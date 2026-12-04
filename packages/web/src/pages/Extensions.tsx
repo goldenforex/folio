@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ArrowUpCircle, Download, FileUp, Plus, Puzzle, Trash2, Wand2 } from 'lucide-react';
+import { AlertTriangle, ArrowUpCircle, Download, FileUp, FlaskConical, Plus, Puzzle, Trash2, Wand2 } from 'lucide-react';
 import { api, type RepoEntry, type Source } from '../api';
 import { Empty, ErrorBox, Sheet, Spinner, Switch, TopBar, useConfirm, useErrorToast, useToast } from '../components/ui';
 import { timeAgo } from '../hooks';
@@ -271,9 +271,11 @@ function AddSourceSheet({ onClose }: { onClose: () => void }) {
 export default function Extensions() {
   const [tab, setTab] = useState<'installed' | 'browse' | 'repos'>('installed');
   const [adding, setAdding] = useState(false);
+  const nav = useNavigate();
   return (
     <>
       <TopBar title="Extensions">
+        <button className="btn sm" onClick={() => nav('/crawlers')}><FlaskConical /> Crawler lab</button>
         <button className="btn sm primary" onClick={() => setAdding(true)}><Plus /> Add source</button>
       </TopBar>
       <div className="tabs">

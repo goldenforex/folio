@@ -6,12 +6,16 @@
  *  - declarative.ts  runtime turning a definition into a SourcePlugin
  *  - sandbox.ts      QuickJS sandbox for optional parser scripts
  *  - repository.ts   source repository index format (for browsing/installing sources)
+ *  - crawlers/       website-specific crawlers (one module per layout) and the crawler registry
+ *  - urls.ts         URL normalisation rules
  */
 export * from './types';
 export * from './definition';
 export { DeclarativeSource, manifestFromDefinition } from './declarative';
 export { ScriptSandbox, HOOKS, SYNC_HOOKS, ASYNC_HOOKS, type HookName, type SandboxNetwork } from './sandbox';
 export { TEMPLATES, type SourceTemplate } from './templates';
+export { BUILTIN_CRAWLERS, CRAWLERS_BY_ID, CrawlerRegistry, detectLayout, normalizeHost, type CrawlerFingerprint, type CrawlerSelection, type LayoutMatch, type WebsiteCrawler } from './crawlers';
+export { normalizeSourceUrl, validateUrlRules, hostMatches, type UrlRules } from './urls';
 export * from './repository';
 
 import { loadDefinition, type SourceDefinition } from './definition';

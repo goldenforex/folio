@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { AlertTriangle, Download, History as HistoryIcon, Link2, Puzzle, Search } from 'lucide-react';
-import { api, type HomeData, type Novel } from '../api';
-import { CoverCard, Empty, ErrorBox, Spinner, TopBar, useErrorToast } from '../components/ui';
+import { api, describeCrawlerChoice, type CrawlerChoice, type HomeData, type Novel } from '../api';
+import { CoverCard, Empty, ErrorBox, Spinner, TopBar, useErrorToast, useToast } from '../components/ui';
 import { timeAgo } from '../hooks';
 
 export default function Home() {
@@ -11,9 +11,15 @@ export default function Home() {
   const onError = useErrorToast();
   const [url, setUrl] = useState('');
   const { data, error, isLoading } = useQuery({ queryKey: ['home'], queryFn: () => api.get<HomeData>('/home') });
+  const toast = useToast();
   const open = useMutation({
-    mutationFn: (u: string) => api.post<{ novel: Novel }>('/novels/open', { url: u }),
-    onSuccess: (r) => nav(`/novel/${r.novel.id}`),
+    mutationFn: (u: string) => api.post<{ novel: Novel; crawler?: CrawlerChoice }>('/novels/open', { url: u }),
+    onSuccess: (r) => {
+      // say which crawler read the novel when it was chosen just now (not for an installed source)
+      const note = r.crawler && r.crawler.via !== 'installed' ? describeCrawlerChoice(r.crawler) : '';
+      if (note) toast(note, r.crawler?.fallback ? 'error' : 'info');
+      nav(`/novel/${r.novel.id}`);
+    },
     onError,
   });
 

@@ -22,6 +22,7 @@ const SourceDetail = lazy(() => import('./pages/SourceDetail'));
 const SourceCreator = lazy(() => import('./pages/SourceCreator'));
 const Downloads = lazy(() => import('./pages/Downloads'));
 const History = lazy(() => import('./pages/History'));
+const Crawlers = lazy(() => import('./pages/Crawlers'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -104,6 +105,7 @@ function Shell() {
             <Route path="/updates" element={<Updates />} />
             <Route path="/extensions" element={<Extensions />} />
             <Route path="/extensions/:id" element={<SourceDetail />} />
+            <Route path="/crawlers" element={<Crawlers />} />
             <Route path="/novel/:id" element={<NovelPage />} />
             <Route path="/downloads" element={<Downloads />} />
             <Route path="/history" element={<History />} />

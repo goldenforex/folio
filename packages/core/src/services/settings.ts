@@ -10,6 +10,43 @@ export interface AppSettings {
     cacheTtlMinutes: number;
     maxMegabytes: number;
     userAgent: string;
+    /** Retries of a request that failed temporarily (network error, timeout, HTTP 5xx), with exponential backoff. */
+    retries: number;
+    /** Requests in flight to one host at a time. */
+    maxConcurrentPerHost: number;
+  };
+  /** Website-specific crawlers: automatic selection, and hosts the user mapped to a crawler. */
+  crawlers: {
+    /** Recognise a site's layout from its pages and use the matching crawler. */
+    autoDetect: boolean;
+    /** host -> crawler id, e.g. { "novels.example.com": "madara" }. "*.example.com" covers subdomains. */
+    domains: Record<string, string>;
+    /** Score (0-1) a built, repaired or improved crawler must reach in the test lab to be marked validated. */
+    validationThreshold: number;
+    /** Chapter samples shorter than this many words fail the content check. */
+    minChapterWords: number;
+    /** Apply a validated repair automatically when an installed crawler breaks (otherwise it waits for approval). */
+    autoRepair: boolean;
+  };
+  /**
+   * Optional AI assistance for building and repairing crawlers. Folio works without it (heuristic
+   * builder, website crawlers, universal engine). The API key is stored separately (secrets).
+   */
+  ai: {
+    enabled: boolean;
+    /** "anthropic" (Claude API) or "openai-compatible" (OpenAI, Ollama, LM Studio, llama.cpp server...). */
+    provider: 'anthropic' | 'openai-compatible';
+    model: string;
+    /** API base URL; empty = the provider's default. Local models: e.g. http://localhost:11434/v1 */
+    baseUrl: string;
+    /** Reasoning effort for providers that support it. */
+    effort: 'low' | 'medium' | 'high';
+    maxTokensPerRequest: number;
+    /** Input + output tokens per day across all tasks; 0 = no limit. */
+    dailyTokenLimit: number;
+    /** AI calls one build or repair may make. */
+    maxCallsPerTask: number;
+    timeoutSeconds: number;
   };
   updates: {
     /** 0 = manual only. */
@@ -52,7 +89,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
     cacheTtlMinutes: 30,
     maxMegabytes: 15,
     userAgent: 'Folio/0.1 (local light novel reader; +https://github.com/)',
+    retries: 2,
+    maxConcurrentPerHost: 2,
   },
+  crawlers: { autoDetect: true, domains: {}, validationThreshold: 0.85, minChapterWords: 150, autoRepair: false },
+  ai: { enabled: false, provider: 'anthropic', model: 'claude-opus-5-5', baseUrl: '', effort: 'medium', maxTokensPerRequest: 8000, dailyTokenLimit: 500000, maxCallsPerTask: 6, timeoutSeconds: 180 },
   updates: { intervalHours: 12, autoDownload: false, notify: true, concurrency: 2, lastRunAt: null },
   downloads: { concurrency: 2, retries: 3 },
   cache: { maxCachedChapters: 400 },
@@ -82,6 +123,34 @@ function sanitize(section: Section, value: any): any {
       out.cacheTtlMinutes = clampNumber(out.cacheTtlMinutes, 0, 10080, d.cacheTtlMinutes);
       out.maxMegabytes = clampNumber(out.maxMegabytes, 1, 100, d.maxMegabytes);
       out.userAgent = String(out.userAgent || d.userAgent).slice(0, 200);
+      out.retries = clampNumber(out.retries, 0, 5, d.retries);
+      out.maxConcurrentPerHost = clampNumber(out.maxConcurrentPerHost, 1, 8, d.maxConcurrentPerHost);
+      break;
+    case 'crawlers': {
+      out.autoDetect = !!out.autoDetect;
+      const domains: Record<string, string> = {};
+      if (out.domains && typeof out.domains === 'object' && !Array.isArray(out.domains)) {
+        for (const [host, id] of Object.entries(out.domains).slice(0, 500)) {
+          const h = String(host).trim().toLowerCase();
+          if (/^(\*\.)?[a-z0-9.-]+(:\d+)?$/.test(h) && typeof id === 'string' && /^[a-z][a-z0-9-]{1,40}$/.test(id)) domains[h] = id;
+        }
+      }
+      out.domains = domains;
+      out.validationThreshold = clampNumber(out.validationThreshold, 0.5, 1, d.validationThreshold);
+      out.minChapterWords = clampNumber(out.minChapterWords, 20, 5000, d.minChapterWords);
+      out.autoRepair = !!out.autoRepair;
+      break;
+    }
+    case 'ai':
+      out.enabled = !!out.enabled;
+      if (!['anthropic', 'openai-compatible'].includes(out.provider)) out.provider = d.provider;
+      out.model = String(out.model || d.model).trim().slice(0, 120);
+      out.baseUrl = /^https?:\/\/[^\s]+$/i.test(String(out.baseUrl ?? '').trim()) ? String(out.baseUrl).trim().replace(/\/+$/, '').slice(0, 300) : '';
+      if (!['low', 'medium', 'high'].includes(out.effort)) out.effort = d.effort;
+      out.maxTokensPerRequest = clampNumber(out.maxTokensPerRequest, 256, 32000, d.maxTokensPerRequest);
+      out.dailyTokenLimit = clampNumber(out.dailyTokenLimit, 0, 100_000_000, d.dailyTokenLimit);
+      out.maxCallsPerTask = clampNumber(out.maxCallsPerTask, 1, 30, d.maxCallsPerTask);
+      out.timeoutSeconds = clampNumber(out.timeoutSeconds, 10, 900, d.timeoutSeconds);
       break;
     case 'updates':
       out.intervalHours = clampNumber(out.intervalHours, 0, 24 * 14, d.intervalHours);

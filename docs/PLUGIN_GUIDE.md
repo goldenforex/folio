@@ -83,12 +83,75 @@ params:
 | `mangastream` | run a MangaStream-family theme: `.eplister` chapter lists | — |
 | `wpcategory` | are WordPress blogs where a novel is a category and each chapter a post (read through the WP REST API) | `apiRoot`, `novelUrlPattern`, `postsPerPage: 100`, `landingLinkSelector` |
 | `blogger` | are Blogger blogs where a novel is a label (read through the JSON feed) | `pageSize: 500`, `nonNovelLabels` |
+| `wptoc` | are self-published serials on WordPress: a "Table of Contents" page linking to chapter posts | `minChapters: 3` |
+
+Each template is a website crawler (`packages/plugins/src/crawlers/<id>.ts`): its selectors,
+chapter-list strategy, pagination, next/previous navigation, URL rules, cleaning and a layout
+fingerprint. Folio picks one automatically when you paste a link (see
+[Automatic crawler selection](#automatic-crawler-selection)), so you only need a definition of your
+own to adjust a site that almost fits.
 
 Anything you write next to `extends` wins over the template, field by field: a rule such as
 `novel.title` or `chapter.content` replaces the template's rule for that field only, `remove` and `filters` lists are
 added to the template's, and functions in your `script` replace the template's functions of the
 same name. If a site almost fits, override just the part that differs. If no template fits,
 write the definition without `extends`.
+
+## URL rules
+
+Sites often serve one chapter under several addresses (a mobile host, `?style=paged`, AMP pages,
+tracking parameters, with or without a trailing slash). `urls` normalises every novel and chapter
+URL, so the library has no duplicates and a chapter list mixing formats is de-duplicated:
+
+```yaml
+urls:
+  aliases: [m.novels.example.com, old-novels.example.com]   # rewritten to baseUrl's host
+  stripParams: [style, ref]        # dropped; utm_*, fbclid and gclid are always dropped
+  rewrite: [["/amp/?$", "/"]]      # [regex, replacement], applied in order
+  trailingSlash: add               # keep (default) | add | remove
+```
+
+Aliases also count as the source's own hosts when a pasted link is matched to a source.
+
+## Automatic crawler selection
+
+When you paste a link, Folio chooses who reads it, in this order:
+
+1. **An installed source** whose `baseUrl` (or `hosts`, or `urls.aliases`) matches the link.
+2. **A crawler you mapped the host to** in Settings (`crawlers.domains`, e.g.
+   `{"novels.example.com": "madara"}`; `*.example.com` covers subdomains), or through
+   `PUT /api/crawlers/domains`.
+3. **A crawler whose layout fingerprint matches** the page (turn off with
+   `crawlers.autoDetect: false`). Each crawler scores the page by markers only its layout uses;
+   the best score above the crawler's threshold wins.
+4. **The universal engine** (the built-in "Any website" source).
+
+For 2 and 3 Folio installs an ordinary source for the site, `detected.<host>`, that `extends` the
+crawler: you can open, edit, test, sign in to or remove it like any other. If that crawler cannot
+read the site at all (no details, or no chapters), the source is removed again and the universal
+engine is used. The choice and its evidence are written to the source's log (`SELECT_*`,
+`FALLBACK`). `POST /api/crawlers/detect {"url": …}` shows what would be chosen without installing
+anything.
+
+When a source's own selector stops matching but the universal engine still finds the content, the
+result is used and the log records `STRUCTURE_CHANGED` with the field, the rule that missed and the
+strategy that filled in: the site has probably changed its layout and the rule needs updating.
+
+### Adding a website crawler
+
+1. Create `packages/plugins/src/crawlers/<id>.ts` exporting a `WebsiteCrawler`: `domains` (hosts
+   known to use it, may be empty), a `fingerprint` (selectors, markup and URL patterns with
+   weights, a `threshold`), `params`, and a `definition` with `novel`, `chapterList`, `chapter`
+   (`content`, `title`, `remove`, `filters`, `next`, `prev`), `urls`, and a sandboxed `script` only
+   for what rules cannot express (AJAX lists, form searches). A script hook that returns `null`
+   hands that page back to the rules.
+2. Add it to `BUILTIN_CRAWLERS` in `crawlers/index.ts`.
+3. Add HTML fixtures under `packages/plugins/test/fixtures/crawlers/<id>/` (novel page, chapter
+   list, chapter, and a redesigned chapter) and a test like the existing ones in
+   `packages/plugins/test/crawlers/`: metadata, chapter order, pagination, duplicates, content
+   cleaning, navigation, the fallback on a redesign, and that the registry recognises the pages as
+   this crawler and no other (`registry.test.ts` checks every fixture against every crawler).
+   Tests never use live websites.
 
 ## Signing in
 

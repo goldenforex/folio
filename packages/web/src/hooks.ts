@@ -75,6 +75,17 @@ export function useServerEvents() {
         case 'source-changed':
           soon('src', () => qc.invalidateQueries({ queryKey: ['sources'] }));
           break;
+        case 'crawler-build':
+          qc.invalidateQueries({ queryKey: ['build', e.buildId] });
+          if (e.status !== 'running') qc.invalidateQueries({ queryKey: ['builds'] });
+          break;
+        case 'crawler-changed':
+          soon('crawlers', () => {
+            qc.invalidateQueries({ queryKey: ['crawler-health'] });
+            qc.invalidateQueries({ queryKey: ['versions'] });
+            qc.invalidateQueries({ queryKey: ['proposals'] });
+          });
+          break;
       }
     });
     return () => {

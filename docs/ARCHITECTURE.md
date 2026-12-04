@@ -40,7 +40,10 @@ extractListing(page, rules?)                       // search, popular, latest, g
 analyzePage(page)                                  // discovery report + suggested rules
 ```
 
-Every result carries `Diagnostics { steps[], warnings[], sources{field: strategy} }`. A failure
+Every result carries `Diagnostics { steps[], warnings[], sources{field: strategy}, fallbacks?, paginationFailed? }`.
+`fallbacks` lists fields where the source's own rule failed and a universal strategy filled in
+(logged as `STRUCTURE_CHANGED`); a chapter-list page that fails to load keeps the chapters found so
+far and sets `paginationFailed`. A failure
 throws `ExtractionError { code, message, diagnostics }` with one of these codes: `NO_TITLE`,
 `NO_CHAPTERS`, `EMPTY_CONTENT`, `CONTENT_TOO_SHORT`, `CHAPTER_LOCKED`, `BLOCKED`, `JS_REQUIRED`,
 `INVALID_RULE`.
@@ -96,6 +99,15 @@ interface SourceContext { fetch; page; engine; settings; log; signal }
   NovelPub, FreeWebNovel, MangaStream, WordPress categories, Blogger) and set `params`; the
   template's rules and script are merged with the definition's own. The templates port the
   crawling approach of lightnovel-crawler (see NOTICE).
+- **Website crawlers** (`crawlers/`, one module per layout: Madara, NovelFull, NovelMTL, NovelPub,
+  FreeWebNovel, MangaStream, WordPress category, Blogger, WordPress table of contents) hold the
+  site-specific knowledge: selectors, chapter-list strategy, pagination, next/previous navigation,
+  URL rules (`urls.ts`), cleaning, and a declarative layout fingerprint. They are the templates a
+  definition `extends`. `CrawlerRegistry` chooses one for a URL by host mapping, then by
+  fingerprint; the core's `SourceManager.selectCrawler` puts installed sources first, installs a
+  `detected.<host>` source for a chosen crawler, and falls back to `AutoSource` when nothing fits
+  or the chosen crawler cannot read the site. Script hooks may return `null` to hand a page back to
+  the rules.
 - `AutoSource` (built in) reads any pasted URL using automatic extraction only.
 - Trusted first-party TypeScript plugins can be registered with
   `SourceManager.registerBuiltin()`.
@@ -105,7 +117,7 @@ interface SourceContext { fetch; page; engine; settings; log; signal }
 | Module | Responsibility |
 | --- | --- |
 | `db/` | `Database` wrapper with prepared-statement cache, savepoint transactions and `PRAGMA user_version` migrations |
-| `net/fetcher.ts` | URL validation, SSRF guard (blocks private, loopback, link-local, CGNAT and IPv4-mapped addresses, and pins the checked address at connect time), robots.txt (RFC 9309), per-host rate limiting and Crawl-delay, Retry-After backoff, timeouts, 15 MB cap, charset decoding, HTTP cache with ETag/Last-Modified revalidation |
+| `net/fetcher.ts` | URL validation, SSRF guard (blocks private, loopback, link-local, CGNAT and IPv4-mapped addresses, and pins the checked address at connect time), robots.txt (RFC 9309, one shared fetch per site), per-host rate limiting and Crawl-delay, Retry-After backoff, at most `maxConcurrentPerHost` requests in flight per host, retries of GET requests after network errors, timeouts and HTTP 500/502/503/504 with exponential backoff and jitter (never for "verify you are human" pages), timeouts, 15 MB cap, charset decoding, HTTP cache with ETag/Last-Modified revalidation |
 | `net/cookies.ts`, `services/sessions.ts` | Per-source cookie jar (RFC 6265 domain/path/secure rules), the user's stored credentials for re-sign-in, browser mode. Kept out of backups. |
 | `services/sources.ts` | Install, update (keeps settings, refuses downgrades), remove, enable, configure, self-test, extraction log, health, repositories. Every call runs with a timeout and error classification. A broken plugin is marked and isolated. Declarative plugins may only fetch their own hosts. |
 | `services/novels.ts` | Metadata manager and chapter manager: upsert by (source, URL), chapter-list sync by URL (new, renamed, removed), neighbours, cross-source matching by normalised title |
@@ -117,6 +129,11 @@ interface SourceContext { fetch; page; engine; settings; log; signal }
 | `services/discovery.ts` | URL analysis, rule preview, definition builder, multi-source search grouped by work |
 | `services/export.ts` | EPUB 3 (+NCX), TXT, HTML, metadata JSON; other formats through an injected `EbookConverter` (Calibre's `ebook-convert` in `calibre.ts`) |
 | `services/backup.ts` | gzip JSON backup and idempotent merge-restore |
+| `services/builder.ts`, `builder/*` | Crawler builder: discovery and heuristic generation (`heuristics.ts`), the test lab (`lab.ts`), page snapshots (`snapshot.ts`), page outlines (`outline.ts`), AI generation and answer sanitising (`ai-generator.ts`). See [CRAWLER_BUILDER.md](CRAWLER_BUILDER.md) |
+| `services/crawler-versions.ts` | Version history, baselines, rollback, snapshots in the blob store |
+| `services/crawler-maintenance.ts` | Health from the extraction log, self-repair with structure comparison and regression tests, evidence-based improvement proposals |
+| `services/crawler-repository.ts` | Crawler packages: export with SHA-256, reviewed import |
+| `ai/*`, `services/audit.ts` | Optional AI providers (Anthropic SDK, OpenAI-compatible), budgets and usage; the audit log |
 
 ### Database schema
 
