@@ -129,6 +129,11 @@ interface SourceContext { fetch; page; engine; settings; log; signal }
 | `services/discovery.ts` | URL analysis, rule preview, definition builder, multi-source search grouped by work |
 | `services/export.ts` | EPUB 3 (+NCX), TXT, HTML, metadata JSON; other formats through an injected `EbookConverter` (Calibre's `ebook-convert` in `calibre.ts`) |
 | `services/backup.ts` | gzip JSON backup and idempotent merge-restore |
+| `services/builder.ts`, `builder/*` | Crawler builder: discovery and heuristic generation (`heuristics.ts`), the test lab (`lab.ts`), page snapshots (`snapshot.ts`), page outlines (`outline.ts`), AI generation and answer sanitising (`ai-generator.ts`). See [CRAWLER_BUILDER.md](CRAWLER_BUILDER.md) |
+| `services/crawler-versions.ts` | Version history, baselines, rollback, snapshots in the blob store |
+| `services/crawler-maintenance.ts` | Health from the extraction log, self-repair with structure comparison and regression tests, evidence-based improvement proposals |
+| `services/crawler-repository.ts` | Crawler packages: export with SHA-256, reviewed import |
+| `ai/*`, `services/audit.ts` | Optional AI providers (Anthropic SDK, OpenAI-compatible), budgets and usage; the audit log |
 
 ### Database schema
 

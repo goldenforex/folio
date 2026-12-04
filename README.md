@@ -16,6 +16,11 @@ handful of common themes, so most sources are a few lines that extend a ready-ma
   NovelFull, NovelMTL, NovelPub, FreeWebNovel, MangaStream, WordPress categories, Blogger),
   a QuickJS sandbox for custom parsers and crawler-style hooks, repositories, a test runner,
   an extraction log, and an editor in the browser.
+- **Website crawlers and a crawler lab:** a pasted link is read by the crawler for its site's
+  layout (Madara, NovelFull, NovelMTL, NovelPub, FreeWebNovel, MangaStream, WordPress, Blogger),
+  recognised automatically. For other sites the crawler lab builds a dedicated crawler, tests it
+  against real chapters, repairs it when the site changes and keeps every version, with optional
+  AI assistance (Claude or a local model). See [docs/CRAWLER_BUILDER.md](docs/CRAWLER_BUILDER.md).
 - **Source discovery:** paste any URL. Folio analyses the page, suggests rules, previews them
   live and saves the result as a custom source.
 - **Reader:** scroll or page-turn mode (tap, swipe or keys), read-aloud with voice, speed and

@@ -289,16 +289,31 @@ function merge(base: unknown, over: unknown, key = ''): unknown {
   return over;
 }
 
-/** Merge a definition over its template. The definition's own script hooks win. */
+/** Marks a definition already merged with its template (not serialised, so stored text stays as written). */
+const RESOLVED = Symbol('folio.resolved');
+
+/**
+ * Merge a definition over its template. The definition's own script hooks win. Resolving an
+ * already resolved definition returns it unchanged (otherwise the template's script and lists
+ * would be merged in twice).
+ */
 export function resolveTemplate(def: SourceDefinition): SourceDefinition {
-  if (!def.extends) return def;
+  if (!def.extends || (def as any)[RESOLVED]) return def;
   const t = TEMPLATES[def.extends];
   if (!t) return def;
   const { script: tScript, ...tDef } = t.definition;
   const merged = merge(tDef, { ...def, script: undefined }) as SourceDefinition;
   merged.params = { ...t.params, ...(def.params ?? {}) };
   merged.script = [tScript, def.script].filter(Boolean).join('\n;\n') || undefined;
+  Object.defineProperty(merged, RESOLVED, { value: true, enumerable: false });
   return merged;
+}
+
+/** Parse and validate definition text, returning the definition as written (not merged with its template). */
+export function loadRawDefinition(text: string): { definition?: SourceDefinition; errors: string[] } {
+  const raw = parseDefinition(text);
+  const { definition, errors } = validateDefinition(raw);
+  return definition ? { definition: raw as SourceDefinition, errors } : { errors };
 }
 
 export function loadDefinition(text: string): SourceDefinition {

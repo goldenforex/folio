@@ -31,6 +31,8 @@ export interface SiteState {
   extra: Record<string, number>;
   /** Count of requests per path, for tests. */
   hits: Record<string, number>;
+  /** The /classic/ layout after a site redesign (POST /admin/redesign?on=1), for crawler repair tests. */
+  redesign?: boolean;
   /** Signed-in session tokens of /members/. */
   memberTokens: string[];
   /** Tokens of people who passed the /guarded/ check. */
@@ -182,7 +184,7 @@ ${n.altTitles.length ? `<div class="post-content_item"><div class="summary-headi
 <div class="page-content-listing single-page"><div class="listing-chapters_wrap"><ul class="main version-chap">${chapters}</ul></div></div>`);
 }
 
-function classicChapter(n: TestNovel, i: number, base: string, extra: Record<string, number>): SiteResponse {
+function classicChapter(n: TestNovel, i: number, base: string, extra: Record<string, number>, redesign = false): SiteResponse {
   const count = chapterCount(n, extra);
   if (i < 0 || i >= count) return notFound();
   const href = (k: number) => `${base}/novel/${n.slug}/${k === 0 ? 'prologue' : `chapter-${k}`}/`;
@@ -200,7 +202,10 @@ function classicChapter(n: TestNovel, i: number, base: string, extra: Record<str
         return s;
       })
       .join('\n');
-    body = `<div class="reading-content"><div class="text-left"><h3>${esc(chapterLabel(n, i))}</h3>\n${html}\n<p>Read the latest chapters at Moonlit Library</p></div></div>`;
+    body = redesign
+      ? // after the redesign the old container only holds a notice; the text moved to a new reader and every chapter gained a donation line
+        `<div class="reading-content"><p>This chapter moved to our new reader.</p></div><article class="reader-v2"><h2 class="reader-title">${esc(chapterLabel(n, i))}</h2>\n${html}\n<p>Support Moonlit Library at moonlit.example/donate</p></article>`
+      : `<div class="reading-content"><div class="text-left"><h3>${esc(chapterLabel(n, i))}</h3>\n${html}\n<p>Read the latest chapters at Moonlit Library</p></div></div>`;
   }
   const page = classicShell(base, `${n.title} - ${chapterLabel(n, i)}`, `<div class="c-breadcrumb"><a href="${base}/">Home</a> / <a href="${base}/novel/${n.slug}/">${esc(n.title)}</a></div>${nav}${body}${nav}<div id="comments" class="comments-area"><h3>Comments</h3><p>Thank you for the chapter! I have been waiting all week for this update and it was worth it.</p></div>`);
   return html(page);
@@ -240,7 +245,7 @@ function classic(path: string, q: URLSearchParams, base: string, st: SiteState):
   m = /^\/novel\/([\w-]+)\/(?:chapter-(\d+)|(prologue))\/$/.exec(path);
   if (m) {
     const n = novels.find((x) => x.slug === m![1]);
-    return n ? classicChapter(n, m[3] ? 0 : Number(m[2]), base, st.extra) : notFound();
+    return n ? classicChapter(n, m[3] ? 0 : Number(m[2]), base, st.extra, !!st.redesign) : notFound();
   }
   return notFound();
 }
@@ -414,6 +419,10 @@ export function handle(method: string, rawUrl: string, body: string, origin: str
     const n = (state.hits[`flaky:${flaky[1]}`] = (state.hits[`flaky:${flaky[1]}`] ?? 0) + 1);
     if (n <= Number(u.searchParams.get('fail') ?? 1)) return { status: Number(u.searchParams.get('status') ?? 503), type: 'text/html; charset=utf-8', body: '<html><head><title>Service unavailable</title></head><body><p>Try again later.</p></body></html>' };
     return html(`<html><head><title>Flaky ${flaky[1]}</title></head><body><p>Served after ${n - 1} failures.</p></body></html>`);
+  }
+  if (p === '/admin/redesign' && method === 'POST') {
+    state.redesign = u.searchParams.get('on') === '1';
+    return { status: 200, type: 'application/json', body: JSON.stringify({ redesign: state.redesign }) };
   }
   if (p === '/admin/publish' && method === 'POST') {
     const slug = u.searchParams.get('slug') ?? '';

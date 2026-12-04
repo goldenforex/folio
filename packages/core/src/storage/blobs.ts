@@ -4,7 +4,8 @@
  */
 import { Database } from '../db/database';
 
-export type BlobNamespace = 'content' | 'http' | 'image';
+/** 'snapshot': pages a crawler test fetched, kept for regression tests (see builder/snapshot.ts). */
+export type BlobNamespace = 'content' | 'http' | 'image' | 'snapshot';
 
 export interface BlobStore {
   get(ns: BlobNamespace, key: string): Promise<Uint8Array | undefined>;

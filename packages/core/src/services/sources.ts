@@ -42,6 +42,8 @@ import { Fetcher, FetchError, type RequestSession } from '../net/fetcher';
 import type { BrowserAvailability, BrowserDriver, BrowserMode, InteractiveWindow } from '../net/browser';
 import { SessionService, type SessionInfo } from './sessions';
 import { AutoSource, AUTO_SOURCE_ID } from './auto-source';
+import type { PageSnapshot, SnapshotMode } from '../builder/snapshot';
+import { sha256Hex } from '../util/bytes';
 
 /** Read-only access to the repository that ships with the app (files on disk, or bundled assets). */
 export interface BundledRepository {
@@ -142,6 +144,24 @@ export interface CrawlerSettings {
 export function detectedSourceId(url: string): string {
   const host = normalizeHost(new URL(url).host).replace(/[^a-z0-9.-]/g, '-');
   return `detected.${host}`.slice(0, 64).replace(/[.-]+$/, '');
+}
+
+/**
+ * A short description of a successful call for the log (chapter count, words), and whether a
+ * chapter list looks out of reading order (more than a tenth of the numbered steps go backwards).
+ */
+export function summarizeResult(operation: string, result: unknown): { text: string; suspectOrder?: string } {
+  const data = (result as any)?.data;
+  if (operation === 'chapters' && Array.isArray(data)) {
+    const nums = data.map((c: any) => c?.number).filter((n: unknown): n is number => typeof n === 'number');
+    let back = 0;
+    for (let i = 1; i < nums.length; i++) if (nums[i] < nums[i - 1]) back++;
+    const suspect = nums.length >= 5 && back / (nums.length - 1) > 0.1 ? `chapter numbers go backwards ${back} times in ${nums.length}` : undefined;
+    return { text: `chapters=${data.length}`, suspectOrder: suspect };
+  }
+  if (operation === 'chapter' && data && typeof data.wordCount === 'number') return { text: `words=${data.wordCount} paragraphs=${data.paragraphs}` };
+  if (operation === 'novel' && data?.title) return { text: `title=${String(data.title).slice(0, 80)}` };
+  return { text: '' };
 }
 
 function registrableHost(h: string): string {
@@ -247,6 +267,35 @@ export class SourceManager {
     const choice: CrawlerChoice = { sourceId: AUTO_SOURCE_ID, via: 'universal', crawler: null, score: selection.score, evidence: [...selection.evidence, ...notes], candidates: selection.candidates, created: false, url };
     this.logChoice(choice);
     return choice;
+  }
+
+  /**
+   * Run operations with a definition that is not installed (a build candidate, a proposed repair)
+   * under the same rules as installed sources: fetches only to its own hosts, through the safe
+   * fetcher (SSRF policy, robots.txt, rate limits, size caps), scripts in the sandbox, with a
+   * time limit. With a snapshot, pages are recorded and/or replayed (see PageSnapshot).
+   */
+  async trial<T>(
+    def: SourceDefinition,
+    fn: (plugin: DeclarativeSource, ctx: SourceContext) => Promise<T>,
+    opts: { snapshot?: PageSnapshot; mode?: SnapshotMode; timeoutMs?: number; counter?: { requests: number }; fresh?: boolean } = {}
+  ): Promise<T> {
+    const src = await DeclarativeSource.create(def, { scriptTimeoutMs: 5000 });
+    const info = { id: def.id, name: def.name, settings: {} } as InstalledSource;
+    const ctrl = new AbortController();
+    const timeoutMs = opts.timeoutMs ?? 180_000;
+    const timer = setTimeout(() => ctrl.abort(new Error('timeout')), timeoutMs);
+    const base = this.context(src, info, { signal: ctrl.signal, fresh: opts.fresh }, 'off', opts.counter);
+    const ctx = opts.snapshot ? opts.snapshot.wrap(base, opts.mode ?? 'record') : base;
+    try {
+      return await Promise.race([
+        fn(src, ctx),
+        new Promise<never>((_, reject) => ctrl.signal.addEventListener('abort', () => reject(new SourceCallError(def.id, 'trial', 'TIMEOUT', `The test did not finish within ${timeoutMs / 1000} s.`)), { once: true })),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      src.dispose();
+    }
   }
 
   /** Which crawler would read a URL, and why, without installing or logging anything. */
@@ -666,7 +715,7 @@ export class SourceManager {
   /* Calling plugins                                                                       */
   /* ------------------------------------------------------------------------------------- */
 
-  private context(plugin: SourcePlugin, info: InstalledSource, opts: CallOptions, browserMode: BrowserMode = 'off'): SourceContext {
+  private context(plugin: SourcePlugin, info: InstalledSource, opts: CallOptions, browserMode: BrowserMode = 'off', counter?: { requests: number }): SourceContext {
     const m = plugin.manifest;
     const intervalMs = m.rateLimit ? Math.ceil((m.rateLimit.perSeconds * 1000) / m.rateLimit.requests) : undefined;
     const settings: Record<string, unknown> = {};
@@ -699,6 +748,7 @@ export class SourceManager {
           throw new FetchError('INVALID_URL', `${m.name} tried to fetch ${new URL(url).host}, which is not one of its hosts. Add it to the source's "hosts" list if that is intended.`, url);
         }
       }
+      if (counter) counter.requests++;
       return this.fetcher.fetchText(url, { ...init, fresh: init.fresh ?? opts.fresh, signal: opts.signal, intervalMs, referer, session });
     };
     return {
@@ -717,11 +767,11 @@ export class SourceManager {
     };
   }
 
-  private log(sourceId: string, operation: string, url: string | null, ok: boolean, code: string | null, message: string | null, diagnostics?: Diagnostics, ms?: number): void {
+  private log(sourceId: string, operation: string, url: string | null, ok: boolean, code: string | null, message: string | null, diagnostics?: Diagnostics, ms?: number, requests?: number): void {
     try {
       this.db.run(
-        'INSERT INTO extraction_logs (source_id, operation, url, ok, code, message, diagnostics, duration_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        sourceId, operation, url, ok ? 1 : 0, code, message?.slice(0, 2000) ?? null, diagnostics ? JSON.stringify(diagnostics) : null, ms ?? null, now()
+        'INSERT INTO extraction_logs (source_id, operation, url, ok, code, message, diagnostics, duration_ms, requests, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        sourceId, operation, url, ok ? 1 : 0, code, message?.slice(0, 2000) ?? null, diagnostics ? JSON.stringify(diagnostics) : null, ms ?? null, requests ?? null, now()
       );
       // keep the log bounded per source
       this.db.run('DELETE FROM extraction_logs WHERE source_id = ? AND id NOT IN (SELECT id FROM extraction_logs WHERE source_id = ? ORDER BY id DESC LIMIT 300)', sourceId, sourceId);
@@ -744,6 +794,7 @@ export class SourceManager {
     if (!info) throw new SourceCallError(sourceId, operation, 'NOT_INSTALLED', `The source "${sourceId}" is not installed. Install it from Extensions to fetch new content; downloaded chapters remain readable.`);
     if (!info.enabled) throw new SourceCallError(sourceId, operation, 'DISABLED', `${info.name} is disabled. Enable it in Extensions.`);
     const started = Date.now();
+    const counter = { requests: 0 };
     const plugin = await this.get(sourceId);
     const browserMode = await this.effectiveBrowserMode(sourceId, plugin);
     const ctrl = new AbortController();
@@ -752,7 +803,7 @@ export class SourceManager {
     const signal = opts.signal ? AbortSignal.any([opts.signal, ctrl.signal]) : ctrl.signal;
     try {
       const result = await Promise.race([
-        fn(plugin, this.context(plugin, info, { ...opts, signal }, browserMode)),
+        fn(plugin, this.context(plugin, info, { ...opts, signal }, browserMode, counter)),
         new Promise<never>((_, reject) =>
           signal.addEventListener('abort', () => reject(opts.signal?.aborted ? new FetchError('ABORTED', 'Cancelled.', url ?? '') : new SourceCallError(sourceId, operation, 'TIMEOUT', `${info.name} did not finish ${operation} within ${timeoutMs / 1000} s.`)), { once: true })
         ),
@@ -760,16 +811,19 @@ export class SourceManager {
       const diagnostics = (result as any)?.diagnostics as Diagnostics | undefined;
       this.db.run('UPDATE sources SET last_ok_at = ? WHERE id = ?', now(), sourceId);
       const ms = Date.now() - started;
+      const summary = summarizeResult(operation, result);
       if (diagnostics?.fallbacks?.length) {
         // the result is fine, but the source's own selectors missed: the site probably changed
         const parts = diagnostics.fallbacks.map((f) => `${f.field} (rule ${f.rule} → ${f.used})`).join(', ');
-        this.log(sourceId, operation, url, true, 'STRUCTURE_CHANGED', `The source's rules no longer match for ${parts}; the universal engine filled in. The site may have changed its layout.`, diagnostics, ms);
+        this.log(sourceId, operation, url, true, 'STRUCTURE_CHANGED', `The source's rules no longer match for ${parts}; the universal engine filled in. The site may have changed its layout.`, diagnostics, ms, counter.requests);
       } else if (diagnostics?.paginationFailed) {
-        this.log(sourceId, operation, url, true, 'PAGINATION_FAILED', diagnostics.warnings.join(' '), diagnostics, ms);
+        this.log(sourceId, operation, url, true, 'PAGINATION_FAILED', diagnostics.warnings.join(' '), diagnostics, ms, counter.requests);
+      } else if (summary.suspectOrder) {
+        this.log(sourceId, operation, url, true, 'ORDER_SUSPECT', `The chapter list is not in reading order: ${summary.suspectOrder}.`, diagnostics, ms, counter.requests);
       } else if (diagnostics?.warnings?.length) {
-        this.log(sourceId, operation, url, true, 'WARN', diagnostics.warnings.join(' '), diagnostics, ms);
+        this.log(sourceId, operation, url, true, 'WARN', `${summary.text} ${diagnostics.warnings.join(' ')}`.trim(), diagnostics, ms, counter.requests);
       } else {
-        this.log(sourceId, operation, url, true, 'OK', null, undefined, ms);
+        this.log(sourceId, operation, url, true, 'OK', summary.text || null, undefined, ms, counter.requests);
       }
       return result;
     } catch (e) {
@@ -788,7 +842,7 @@ export class SourceManager {
         if (ok) return this.call(sourceId, operation, url, fn, { ...opts, noRelogin: true });
       }
       if (c.code !== 'ABORTED') {
-        this.log(sourceId, operation, c.url ?? url, false, c.code, c.message, c.diagnostics, Date.now() - started);
+        this.log(sourceId, operation, c.url ?? url, false, c.code, c.message, c.diagnostics, Date.now() - started, counter.requests);
         this.db.run('UPDATE sources SET last_error = ?, last_error_at = ? WHERE id = ?', `${operation}: ${c.message}`.slice(0, 500), now(), sourceId);
       }
       throw new SourceCallError(sourceId, operation, c.code, c.message, c.diagnostics, c.url ?? url ?? undefined);
@@ -827,10 +881,10 @@ export class SourceManager {
     return this.call(id, 'chapter', url, (p, ctx) => p.chapter(ctx, url, knownTitle), opts);
   }
 
-  logs(id: string, limit = 100): Array<{ id: number; operation: string; url: string | null; ok: boolean; code: string | null; message: string | null; diagnostics: Diagnostics | null; durationMs: number | null; createdAt: string }> {
+  logs(id: string, limit = 100): Array<{ id: number; operation: string; url: string | null; ok: boolean; code: string | null; message: string | null; diagnostics: Diagnostics | null; durationMs: number | null; requests: number | null; createdAt: string }> {
     return this.db
       .all<any>('SELECT * FROM extraction_logs WHERE source_id = ? ORDER BY id DESC LIMIT ?', id, limit)
-      .map((r) => ({ id: r.id, operation: r.operation, url: r.url, ok: !!r.ok, code: r.code, message: r.message, diagnostics: json(r.diagnostics, null), durationMs: r.duration_ms, createdAt: r.created_at }));
+      .map((r) => ({ id: r.id, operation: r.operation, url: r.url, ok: !!r.ok, code: r.code, message: r.message, diagnostics: json(r.diagnostics, null), durationMs: r.duration_ms, requests: r.requests ?? null, createdAt: r.created_at }));
   }
 
   clearLogs(id: string): void {
@@ -949,6 +1003,13 @@ export class SourceManager {
       text = this.bundled!.file(entry.file);
     } else {
       text = (await this.fetcher.fetchText(new URL(entry.file, repo).toString(), { fresh: true })).text;
+    }
+    // integrity: an index that publishes a hash gets exactly that file, or nothing
+    if (entry.sha256) {
+      const actual = await sha256Hex(text);
+      if (actual.toLowerCase() !== entry.sha256.toLowerCase()) {
+        throw new SourceCallError(id, 'install', 'INTEGRITY', `The downloaded definition of ${id} does not match the SHA-256 published in the repository index; it was not installed.`);
+      }
     }
     return this.install(text, repo === 'bundled' ? 'bundled' : `repository:${repo}`);
   }

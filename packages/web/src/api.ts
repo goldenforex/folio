@@ -335,7 +335,9 @@ export interface HistoryEntry {
 }
 
 export interface Settings {
-  network: { allowedPrivateHosts: string[]; respectRobots: boolean; timeoutSeconds: number; requestsPerSecond: number; cacheTtlMinutes: number; maxMegabytes: number; userAgent: string };
+  network: { allowedPrivateHosts: string[]; respectRobots: boolean; timeoutSeconds: number; requestsPerSecond: number; cacheTtlMinutes: number; maxMegabytes: number; userAgent: string; retries: number; maxConcurrentPerHost: number };
+  crawlers: { autoDetect: boolean; domains: Record<string, string>; validationThreshold: number; minChapterWords: number; autoRepair: boolean };
+  ai: { enabled: boolean; provider: 'anthropic' | 'openai-compatible'; model: string; baseUrl: string; effort: 'low' | 'medium' | 'high'; maxTokensPerRequest: number; dailyTokenLimit: number; maxCallsPerTask: number; timeoutSeconds: number };
   updates: { intervalHours: number; autoDownload: boolean; notify: boolean; concurrency: number; lastRunAt: string | null };
   downloads: { concurrency: number; retries: number };
   cache: { maxCachedChapters: number };

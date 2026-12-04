@@ -21,6 +21,12 @@ import { ImageService } from './services/images';
 import { ExportService, type EbookConverter } from './services/export';
 import type { BrowserDriver } from './net/browser';
 import { BackupService } from './services/backup';
+import { AuditService } from './services/audit';
+import { AiService } from './ai/service';
+import { CrawlerVersions } from './services/crawler-versions';
+import { CrawlerBuilder } from './services/builder';
+import { CrawlerMaintenance } from './services/crawler-maintenance';
+import { CrawlerRepository } from './services/crawler-repository';
 
 export interface FolioPlatform {
   db: Database;
@@ -70,6 +76,13 @@ export function createFolioCore(p: FolioPlatform) {
   const images = new ImageService(db, fetcher, blobs);
   const exporter = new ExportService(db, novels, content, images, p.converter ?? null);
   const backup = new BackupService(db, settings, sources);
+  // crawler builder, versions, maintenance and sharing (AI assistance is optional)
+  const audit = new AuditService(db);
+  const ai = new AiService(db, settings, audit);
+  const versions = new CrawlerVersions(db, sources, blobs, audit, events);
+  const builder = new CrawlerBuilder(db, fetcher, sources, settings, ai, versions, audit, events);
+  const maintenance = new CrawlerMaintenance(db, fetcher, sources, settings, ai, versions, content, audit);
+  const crawlerRepo = new CrawlerRepository(db, sources, versions, audit);
 
   if (p.background !== false) {
     downloads.start();
@@ -98,6 +111,12 @@ export function createFolioCore(p: FolioPlatform) {
     images,
     exporter,
     backup,
+    audit,
+    ai,
+    versions,
+    builder,
+    maintenance,
+    crawlerRepo,
     async close() {
       updates.stop();
       downloads.stop();
