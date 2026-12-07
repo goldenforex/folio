@@ -22,6 +22,8 @@ export interface RepositoryEntry {
   baseUrl?: string;
   nsfw?: boolean;
   icon?: string;
+  /** SHA-256 (hex) of the definition file. When present, Folio refuses a file that does not match it. */
+  sha256?: string;
 }
 
 export interface RepositoryIndex {
@@ -39,6 +41,7 @@ export function validateRepositoryIndex(input: unknown): { index?: RepositoryInd
   else
     idx.sources.forEach((s, i) => {
       for (const k of ['id', 'name', 'lang', 'version', 'file'] as const) if (typeof s?.[k] !== 'string') errors.push(`sources[${i}].${k}: required`);
+      if (s?.sha256 !== undefined && (typeof s.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(s.sha256))) errors.push(`sources[${i}].sha256: 64 hex characters`);
     });
   return errors.length ? { errors } : { index: idx, errors };
 }

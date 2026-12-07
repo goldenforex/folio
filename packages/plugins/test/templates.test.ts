@@ -42,7 +42,10 @@ describe('template definitions', () => {
   it('lets a definition override template rules, extend remove lists and replace script hooks', async () => {
     const { definition } = validateDefinition(def({ extends: 'madara', chapter: { content: '.my-body', remove: ['.my-ad'] } }));
     expect(definition!.chapter!.content).toBe('.my-body');
-    expect(definition!.chapter!.remove).toEqual(['h3', 'a[href="javascript:void(0)"]', '.my-ad']);
+    // the definition's own entries are added after the crawler's (which include the shared ad/share selectors)
+    const remove = definition!.chapter!.remove!;
+    expect(remove).toEqual(expect.arrayContaining(['h3', 'a[href="javascript:void(0)"]', '.adsbygoogle', '.sharedaddy']));
+    expect(remove[remove.length - 1]).toBe('.my-ad');
     const src = await createSource(def({ extends: 'mangastream', script: 'function getChapterList(u, d) { return [{ url: "/c/1", title: "Mine" }]; }' }) as any);
     const { ctx } = fakeCtx({ 'https://site.example/n/x': '<html><body><div class="eplister"><ul><li><a href="/c/9">9</a></li></ul></div></body></html>' });
     const r = await src.chapters(ctx, 'https://site.example/n/x');

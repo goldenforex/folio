@@ -63,6 +63,13 @@ export function fromBase64(s: string): Bytes {
   return out.subarray(0, o);
 }
 
+/** SHA-256 as hex (Web Crypto, available in Node and browsers); used for integrity checks. */
+export async function sha256Hex(input: Bytes | string): Promise<string> {
+  const msg = typeof input === 'string' ? utf8(input) : input;
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', msg as unknown as ArrayBuffer);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 /** SHA-1 (used for change detection and stable identifiers, not for security). */
 export function sha1Hex(input: Bytes | string): string {
   const msg = typeof input === 'string' ? utf8(input) : input;

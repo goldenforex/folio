@@ -8,7 +8,7 @@
 import { normalizeTitle, type ChapterRef, type NovelMetadata, type NovelSummary } from '@folio/engine';
 import { Database, json, now } from '../db/database';
 import { EventBus } from '../events';
-import { SourceManager, SourceCallError, type CallOptions } from './sources';
+import { SourceManager, SourceCallError, type CallOptions, type CrawlerChoice } from './sources';
 import { AUTO_SOURCE_ID } from './auto-source';
 
 export type ReadingStatus = 'reading' | 'completed' | 'paused' | 'planned' | 'dropped';
@@ -252,10 +252,39 @@ export class NovelService {
     return { novel: n, errors: [] };
   }
 
-  /** Open any pasted URL: an installed source that claims it, else the automatic source. */
-  async openUrl(url: string): Promise<{ novel: NovelDTO; errors: Array<{ operation: string; code: string; message: string }> }> {
-    const sourceId = (await this.sources.findForUrl(url)) ?? AUTO_SOURCE_ID;
-    return this.open(sourceId, url);
+  /**
+   * Open any pasted URL with the crawler chosen for it (see SourceManager.selectCrawler): an
+   * installed source, a mapped or recognised website crawler, or the universal engine. When a
+   * crawler that was just recognised cannot read the site at all, its source is removed again
+   * and the universal engine is tried, and the fallback is reported.
+   */
+  async openUrl(url: string): Promise<{ novel: NovelDTO; errors: Array<{ operation: string; code: string; message: string }>; crawler: CrawlerChoice }> {
+    const choice = await this.sources.selectCrawler(url);
+    let failure: { code: string; message: string } | null = null;
+    try {
+      const r = await this.open(choice.sourceId, choice.url);
+      // a crawler recognised just now that finds no chapters at all did not really fit the site
+      const chaptersError = r.errors.find((e) => e.operation === 'chapters');
+      if (!choice.created || r.novel.counts.total > 0 || !chaptersError) return { ...r, crawler: choice };
+      failure = chaptersError;
+      this.db.run('DELETE FROM novels WHERE id = ? AND in_library = 0', r.novel.id);
+    } catch (e) {
+      if (!choice.created) throw e;
+      const c = e as SourceCallError;
+      failure = { code: c.code ?? 'INTERNAL', message: c.message };
+    }
+    this.sources.discardDetected(choice.sourceId);
+    const fallback: CrawlerChoice = {
+      ...choice,
+      sourceId: AUTO_SOURCE_ID,
+      via: 'universal',
+      crawler: null,
+      created: false,
+      url,
+      fallback: { from: choice.crawler?.name ?? choice.sourceId, code: failure.code, message: failure.message },
+    };
+    this.sources.logChoice(fallback);
+    return { ...(await this.open(AUTO_SOURCE_ID, url)), crawler: fallback };
   }
 
   chapters(novelId: number, opts: { includeRemoved?: boolean } = {}): ChapterDTO[] {

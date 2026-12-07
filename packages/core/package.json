@@ -10,6 +10,7 @@
     "./api": "./src/api/router.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
     "@folio/engine": "0.1.0",
     "@folio/plugins": "0.1.0",
     "fflate": "^0.8.3",

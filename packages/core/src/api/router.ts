@@ -85,6 +85,89 @@ export function createApiRouter(folio: Folio) {
     sources: sources.list().filter((s) => s.kind === 'declarative').map((s) => ({ id: s.id, name: s.name, enabled: s.enabled, lastError: s.lastError, broken: s.broken })),
   }));
 
+  /* website crawlers */
+  add('GET', '/crawlers', () => ({ crawlers: sources.crawlerList(), settings: settings.get().crawlers }));
+  // which crawler would read a URL, and why (nothing is installed)
+  add('POST', '/crawlers/detect', (c) => sources.previewCrawler(str(c.body?.url, 'url', 2000)));
+  add('PUT', '/crawlers/domains', (c) => {
+    const domains = c.body?.domains;
+    if (!domains || typeof domains !== 'object' || Array.isArray(domains)) throw bad('domains must be an object of host -> crawler id');
+    const known = new Set(sources.crawlers.list().map((k) => k.id));
+    const unknown = Object.values(domains).filter((id) => !known.has(String(id)));
+    if (unknown.length) throw bad(`Unknown crawler(s): ${[...new Set(unknown)].join(', ')}`);
+    return settings.update({ crawlers: { domains } }).crawlers;
+  });
+
+  /* AI assistance (optional): status, key (write-only), connection test */
+  add('GET', '/ai', () => folio.ai.status());
+  add('PUT', '/ai/key', (c) => {
+    const key = c.body?.key;
+    if (key !== null && key !== undefined && typeof key !== 'string') throw bad('key must be a string or null');
+    if (typeof key === 'string' && key.length > 500) throw bad('key is too long');
+    folio.ai.setKey(key ?? null);
+    return folio.ai.status();
+  });
+  add('POST', '/ai/test', () => folio.ai.test());
+
+  /* crawler builder: builds run in the background and report progress as "crawler-build" events */
+  add('GET', '/builder/builds', (c) => folio.builder.list(Number(c.query.limit ?? 50)));
+  add('POST', '/builder/builds', (c) => {
+    try {
+      return { id: folio.builder.start(str(c.body?.url, 'url', 2000), { useAi: c.body?.useAi !== false }) };
+    } catch (e) {
+      throw bad((e as Error).message);
+    }
+  });
+  add('GET', '/builder/builds/:id', (c) => {
+    const b = folio.builder.get(int(c.params.id, 'id'));
+    if (!b) throw new HttpError(404, 'No such build');
+    return b;
+  });
+  add('POST', '/builder/builds/:id/approve', async (c) => {
+    try {
+      return await folio.builder.approve(int(c.params.id, 'id'), { acceptUnvalidated: c.body?.acceptUnvalidated === true });
+    } catch (e) {
+      if (e instanceof SourceCallError) throw e;
+      throw new HttpError(409, (e as Error).message);
+    }
+  });
+  add('POST', '/builder/builds/:id/discard', (c) => (folio.builder.discard(int(c.params.id, 'id')), { ok: true }));
+
+  /* crawler health, versions, repair, improvements */
+  const conflict = async <T>(fn: () => Promise<T> | T): Promise<T> => {
+    try {
+      return await fn();
+    } catch (e) {
+      if (e instanceof SourceCallError || e instanceof HttpError) throw e;
+      throw new HttpError(409, (e as Error).message);
+    }
+  };
+  add('GET', '/crawlers/health', () => folio.maintenance.healthAll());
+  add('GET', '/crawlers/:id/health', (c) => folio.maintenance.health(c.params.id));
+  add('GET', '/crawlers/:id/versions', (c) => folio.versions.list(c.params.id));
+  add('POST', '/crawlers/:id/rollback', (c) => conflict(() => folio.versions.rollback(c.params.id, int(c.body?.versionId, 'versionId'))));
+  add('POST', '/crawlers/:id/repair', (c) => conflict(() => folio.maintenance.repair(c.params.id, { novelUrl: c.body?.novelUrl || undefined, useAi: c.body?.useAi !== false })));
+  add('POST', '/crawlers/:id/improve', (c) => conflict(() => folio.maintenance.improve(c.params.id, { novelUrl: c.body?.novelUrl || undefined })));
+  add('GET', '/crawlers/:id/export', async (c) => {
+    const pkg = await conflict(() => folio.crawlerRepo.export(c.params.id));
+    return file({ body: utf8(JSON.stringify(pkg, null, 2)), contentType: 'application/json', filename: `${pkg.id}.folio-crawler.json` });
+  });
+  add('GET', '/proposals', (c) => folio.maintenance.proposals(c.query.sourceId || undefined));
+  add('POST', '/proposals/:id/apply', (c) => conflict(() => folio.maintenance.applyProposal(int(c.params.id, 'id'))));
+  add('POST', '/proposals/:id/reject', (c) => (folio.maintenance.rejectProposal(int(c.params.id, 'id')), { ok: true }));
+
+  /* sharing: import is reviewed first and installed only on approval */
+  add('POST', '/crawler-imports', (c) => conflict(() => folio.crawlerRepo.review(typeof c.body?.package === 'string' ? c.body.package : JSON.stringify(c.body?.package ?? null))));
+  add('GET', '/crawler-imports/:id', (c) => {
+    const r = folio.crawlerRepo.getReview(int(c.params.id, 'id'));
+    if (!r) throw new HttpError(404, 'No such import');
+    return r;
+  });
+  add('POST', '/crawler-imports/:id/approve', (c) => conflict(() => folio.crawlerRepo.approve(int(c.params.id, 'id'))));
+  add('POST', '/crawler-imports/:id/reject', (c) => (folio.crawlerRepo.reject(int(c.params.id, 'id')), { ok: true }));
+
+  add('GET', '/audit', (c) => folio.audit.list({ limit: Number(c.query.limit ?? 200), target: c.query.target || undefined }));
+
   /* sources */
   add('GET', '/sources', () => sources.list());
   add('GET', '/sources/templates', () =>

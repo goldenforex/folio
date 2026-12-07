@@ -5,7 +5,9 @@ export type FolioEvent =
   | { type: 'updates-found'; novelId: number; title: string; count: number }
   | { type: 'library-changed'; novelId?: number }
   | { type: 'source-changed'; sourceId: string }
-  | { type: 'chapter-progress'; chapterId: number; novelId: number };
+  | { type: 'chapter-progress'; chapterId: number; novelId: number }
+  | { type: 'crawler-build'; buildId: number; status: string; stage: string; detail?: string }
+  | { type: 'crawler-changed'; sourceId: string };
 
 /** In-process event bus; the server relays it to the web app over Server-Sent Events. */
 export class EventBus {

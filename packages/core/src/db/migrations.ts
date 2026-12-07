@@ -226,4 +226,85 @@ export const MIGRATIONS: string[] = [
     updated_at TEXT NOT NULL
   );
   `,
+  /* 5: crawler builder, versions, proposals, AI usage, secrets, audit log */ `
+  -- secrets (the AI provider's API key) live apart from settings: never returned by the API, never in backups
+  CREATE TABLE secrets (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE ai_usage (
+    day TEXT PRIMARY KEY,
+    calls INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE crawler_builds (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    url TEXT NOT NULL,
+    host TEXT NOT NULL,
+    status TEXT NOT NULL,            -- running | ready | failed | approved | discarded
+    stage TEXT,
+    report TEXT,
+    definition TEXT,
+    score REAL,
+    confidence TEXT,
+    validated INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    source_id TEXT,
+    snapshot_key TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE crawler_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id TEXT NOT NULL,
+    version TEXT NOT NULL,
+    definition TEXT NOT NULL,
+    origin TEXT NOT NULL,            -- builder | repair | improvement | rollback | import | baseline
+    explanation TEXT,
+    test_report TEXT,
+    score REAL,
+    validated INTEGER NOT NULL DEFAULT 0,
+    parent_id INTEGER,
+    snapshot_key TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX crawler_versions_by_source ON crawler_versions (source_id, id DESC);
+  CREATE TABLE crawler_proposals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id TEXT NOT NULL,
+    kind TEXT NOT NULL,              -- repair | improvement
+    title TEXT NOT NULL,
+    evidence TEXT,
+    definition TEXT,
+    explanation TEXT,
+    test_report TEXT,
+    score REAL,
+    baseline_score REAL,
+    validated INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,            -- proposed | applied | rejected | failed
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX crawler_proposals_by_source ON crawler_proposals (source_id, id DESC);
+  CREATE TABLE crawler_imports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    package TEXT NOT NULL,
+    review TEXT NOT NULL,
+    status TEXT NOT NULL,            -- pending | installed | rejected
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    actor TEXT NOT NULL,             -- user | builder | repair | improver | ai
+    action TEXT NOT NULL,
+    target TEXT,
+    detail TEXT
+  );
+  CREATE INDEX audit_log_by_time ON audit_log (id DESC);
+  -- how many HTTP requests a source call made (for the improvement manager)
+  ALTER TABLE extraction_logs ADD COLUMN requests INTEGER;
+  `,
 ];

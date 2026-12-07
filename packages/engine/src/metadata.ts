@@ -133,6 +133,11 @@ function pick(rec: DiagnosticsRecorder, field: Field, attempts: Array<[string, (
     let values: string[] = [];
     try {
       const r = fn();
+      // a source rule that is set but matches nothing is recorded, so a fallback can be reported
+      if (strategy === 'rule' && Array.isArray(r) && !r.length) {
+        rec.step('rule', false, 'the source rule matched nothing', field);
+        continue;
+      }
       values = (Array.isArray(r) ? r : r ? [r] : []).map((v) => stripLabel(field, norm(v))).filter(Boolean);
       if (field === 'genres' || field === 'tags' || field === 'altTitles') values = values.flatMap((v) => (values.length === 1 && /[,/;|]/.test(v) ? splitList(v) : [v]));
     } catch (e) {

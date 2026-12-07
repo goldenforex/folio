@@ -48,8 +48,13 @@ export interface SandboxNetwork {
 
 const PRELUDE = `
 'use strict';
-const __call = (op, ...args) => { const r = __host(op, JSON.stringify(args)); return r === undefined ? undefined : JSON.parse(r); };
-const __acall = async (op, ...args) => { const r = await __hostAsync(op, JSON.stringify(args)); return r === undefined ? undefined : JSON.parse(r); };
+// The bridge to the host is captured here and locked, so a source script that happens to define
+// a function with the same name gets a clear load error instead of silently breaking every call.
+const __bridge = globalThis.__host;
+const __bridgeAsync = globalThis.__hostAsync;
+for (const k of ['__host', '__hostAsync']) Object.defineProperty(globalThis, k, { writable: false, configurable: false });
+const __call = (op, ...args) => { const r = __bridge(op, JSON.stringify(args)); return r === undefined ? undefined : JSON.parse(r); };
+const __acall = async (op, ...args) => { const r = await __bridgeAsync(op, JSON.stringify(args)); return r === undefined ? undefined : JSON.parse(r); };
 const __id = (el) => (el && typeof el === 'object' ? el.id : null);
 function select(selector, within) { return __call('select', selector, __id(within)); }
 function selectOne(selector, within) { return select(selector, within)[0] || null; }
@@ -72,7 +77,11 @@ function form(obj) { return Object.keys(obj).map((k) => encodeURIComponent(k) + 
 async function fetchText(url, opts) { return __acall('fetch', String(url), opts || {}); }
 async function fetchJson(url, opts) { const r = await fetchText(url, opts); return JSON.parse(r.text); }
 async function fetchDoc(url, opts) { return __acall('fetchDoc', String(url), opts || {}); }
-function __invoke(name, args) { return Promise.resolve().then(function () { return globalThis[name].apply(null, args); }); }
+Object.defineProperty(globalThis, '__invoke', {
+  value: function (name, args) { return Promise.resolve().then(function () { return globalThis[name].apply(null, args); }); },
+  writable: false,
+  configurable: false,
+});
 function log(...parts) { __call('log', parts.map(String).join(' ')); }
 const console = { log, warn: log, error: log, info: log };
 `;

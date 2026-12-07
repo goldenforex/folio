@@ -10,6 +10,7 @@ import type { ChapterListRules, ChapterRules, ListingRules, NovelRules, NovelSta
 export type { FieldRule };
 import type { SettingDefinition } from './types';
 import { TEMPLATES } from './templates';
+import { validateUrlRules, type UrlRules } from './urls';
 
 export const DEFINITION_SCHEMA = 'folio-source/1';
 
@@ -111,6 +112,8 @@ export interface SourceDefinition {
   login?: LoginDefinition;
   /** Load this site's pages through a real browser by default (for JavaScript-rendered sites). */
   browser?: boolean;
+  /** URL normalisation: alias hosts, parameters to drop, rewrites, trailing slash (see urls.ts). */
+  urls?: UrlRules;
   /**
    * Sandboxed JavaScript. Synchronous parse hooks: parseSearch, parseListing, parseNovel,
    * parseChapterList, parseChapter, chapterListUrl. Asynchronous crawler hooks that may fetch:
@@ -260,6 +263,7 @@ export function validateDefinition(input: unknown): { definition?: SourceDefinit
     }
   }
   if (d.browser !== undefined && typeof d.browser !== 'boolean') errors.push('browser: true or false');
+  errors.push(...validateUrlRules(d.urls));
   if (d.script !== undefined) {
     if (typeof d.script !== 'string') errors.push('script: must be a string');
     else if (new TextEncoder().encode(d.script).length > MAX_SCRIPT_BYTES) errors.push(`script: larger than ${MAX_SCRIPT_BYTES / 1024} KB`);
@@ -272,7 +276,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 /** Lists that accumulate (like lncrawl's cleaner sets) instead of being replaced. */
-const CONCAT_KEYS = new Set(['remove', 'filters']);
+const CONCAT_KEYS = new Set(['remove', 'filters', 'stripParams', 'aliases', 'rewrite']);
 
 function merge(base: unknown, over: unknown, key = ''): unknown {
   if (over === undefined) return base;
@@ -285,16 +289,31 @@ function merge(base: unknown, over: unknown, key = ''): unknown {
   return over;
 }
 
-/** Merge a definition over its template. The definition's own script hooks win. */
+/** Marks a definition already merged with its template (not serialised, so stored text stays as written). */
+const RESOLVED = Symbol('folio.resolved');
+
+/**
+ * Merge a definition over its template. The definition's own script hooks win. Resolving an
+ * already resolved definition returns it unchanged (otherwise the template's script and lists
+ * would be merged in twice).
+ */
 export function resolveTemplate(def: SourceDefinition): SourceDefinition {
-  if (!def.extends) return def;
+  if (!def.extends || (def as any)[RESOLVED]) return def;
   const t = TEMPLATES[def.extends];
   if (!t) return def;
   const { script: tScript, ...tDef } = t.definition;
   const merged = merge(tDef, { ...def, script: undefined }) as SourceDefinition;
   merged.params = { ...t.params, ...(def.params ?? {}) };
   merged.script = [tScript, def.script].filter(Boolean).join('\n;\n') || undefined;
+  Object.defineProperty(merged, RESOLVED, { value: true, enumerable: false });
   return merged;
+}
+
+/** Parse and validate definition text, returning the definition as written (not merged with its template). */
+export function loadRawDefinition(text: string): { definition?: SourceDefinition; errors: string[] } {
+  const raw = parseDefinition(text);
+  const { definition, errors } = validateDefinition(raw);
+  return definition ? { definition: raw as SourceDefinition, errors } : { errors };
 }
 
 export function loadDefinition(text: string): SourceDefinition {

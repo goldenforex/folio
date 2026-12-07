@@ -15,7 +15,7 @@ import { Database, now } from '../db/database';
 import type { BlobStore } from '../storage/blobs';
 import { gzip, gunzip, sha1Hex } from '../util/bytes';
 import { FetchError } from './errors';
-import { RateLimiter } from './ratelimit';
+import { RateLimiter, sleep } from './ratelimit';
 import { isAllowedByRobots, parseRobots, type RobotsRules } from './robots';
 import { validateUrl, UrlPolicyError, type UrlPolicy } from './ssrf';
 import type { Transport, TransportRequest, TransportResponse } from './transport';
@@ -30,7 +30,32 @@ export interface NetworkSettings extends UrlPolicy {
   cacheTtlMinutes: number;
   maxBytes: number;
   userAgent: string;
+  /** Retries of an idempotent request after a network error, timeout or HTTP 500/502/503/504. Default 2. */
+  retries?: number;
+  /** Requests in flight to one host at a time. Default 2. */
+  maxConcurrentPerHost?: number;
 }
+
+/** Limits how many requests run against one host at the same time. */
+class HostSlots {
+  private hosts = new Map<string, { active: number; waiting: Array<() => void> }>();
+
+  async run<T>(host: string, max: number, fn: () => Promise<T>): Promise<T> {
+    let h = this.hosts.get(host);
+    if (!h) this.hosts.set(host, (h = { active: 0, waiting: [] }));
+    while (h.active >= Math.max(1, max)) await new Promise<void>((resolve) => h!.waiting.push(resolve));
+    h.active++;
+    try {
+      return await fn();
+    } finally {
+      h.active--;
+      h.waiting.shift()?.();
+      if (!h.active && !h.waiting.length) this.hosts.delete(host);
+    }
+  }
+}
+
+const RETRY_STATUS = new Set([500, 502, 503, 504]);
 
 /** Loads pages through a real browser (see @folio/core/node's BrowserDriver). */
 export interface BrowserFetch {
@@ -94,6 +119,10 @@ function pickHeaders(h: Record<string, string>): Record<string, string> {
 export class Fetcher {
   readonly limiter: RateLimiter;
   private robots = new Map<string, { rules: RobotsRules | null; at: number }>();
+  private robotsPending = new Map<string, Promise<{ rules: RobotsRules | null; at: number }>>();
+  private slots = new HostSlots();
+  /** First retry delay; doubles on each further retry (plus jitter), capped at 15 s. */
+  retryBaseMs = 1000;
 
   constructor(
     private readonly db: Database,
@@ -120,17 +149,26 @@ export class Fetcher {
     const origin = u.origin;
     let entry = this.robots.get(origin);
     if (!entry || Date.now() - entry.at > 6 * 3600 * 1000) {
-      let rules: RobotsRules | null = null;
-      try {
-        const res = await this.raw(new URL('/robots.txt', origin), { method: 'GET', signal });
-        if (res.status >= 200 && res.status < 300) rules = parseRobots(decode(res.body, res.headers['content-type']).slice(0, 500_000), 'folio');
-        else if (res.status === 401 || res.status === 403) rules = { allow: [], disallow: [] }; // RFC 9309: unrestricted
-      } catch {
-        rules = null; // unreachable robots.txt: no rules
+      // requests that start together share one robots.txt fetch, counted against the host's limit
+      let pending = this.robotsPending.get(origin);
+      if (!pending) {
+        pending = (async () => {
+          let rules: RobotsRules | null = null;
+          try {
+            const res = await this.slots.run(u.host, this.settings().maxConcurrentPerHost ?? 2, () => this.raw(new URL('/robots.txt', origin), { method: 'GET', signal }));
+            if (res.status >= 200 && res.status < 300) rules = parseRobots(decode(res.body, res.headers['content-type']).slice(0, 500_000), 'folio');
+            else if (res.status === 401 || res.status === 403) rules = { allow: [], disallow: [] }; // RFC 9309: unrestricted
+          } catch {
+            rules = null; // unreachable robots.txt: no rules
+          }
+          const fresh = { rules, at: Date.now() };
+          this.robots.set(origin, fresh);
+          if (rules?.crawlDelay) this.limiter.setInterval(u.host, rules.crawlDelay * 1000);
+          return fresh;
+        })().finally(() => this.robotsPending.delete(origin));
+        this.robotsPending.set(origin, pending);
       }
-      entry = { rules, at: Date.now() };
-      this.robots.set(origin, entry);
-      if (rules?.crawlDelay) this.limiter.setInterval(u.host, rules.crawlDelay * 1000);
+      entry = await pending;
     }
     if (entry.rules && !isAllowedByRobots(entry.rules, u.pathname + u.search)) {
       throw new FetchError('ROBOTS_DISALLOWED', `${u.host}'s robots.txt asks automated clients not to fetch ${u.pathname}. You can turn robots.txt checks off in Settings > Network for sites you have permission to use.`, u.toString());
@@ -168,8 +206,7 @@ export class Fetcher {
     let body = init.body;
     for (let hop = 0; hop <= 5; hop++) {
       await this.checkRobots(u, init.signal);
-      await this.limiter.acquire(u.host, init.intervalMs ?? this.settings().defaultIntervalMs, init.signal);
-      const res = await this.raw(u, { ...init, method, body, headers: { ...(init.headers ?? {}), ...extraHeaders } });
+      const res = await this.send(u, { ...init, method, body, headers: { ...(init.headers ?? {}), ...extraHeaders } });
       if (init.session && !init.session.browser && init.session.jar.store(u.toString(), res.setCookies)) init.session.onChange?.();
       if (init.session?.browser) {
         // the browser followed redirects itself and checked every request against the URL policy
@@ -191,6 +228,40 @@ export class Fetcher {
       return { ...res, url: res.url || u.toString() };
     }
     throw new FetchError('TOO_MANY_REDIRECTS', 'Too many redirects.', url);
+  }
+
+  /**
+   * One request: rate-limited, at most `maxConcurrentPerHost` in flight per host, and retried
+   * with exponential backoff when it failed temporarily. Only idempotent (GET) requests are
+   * retried, and a "verify you are human" page is never retried.
+   */
+  private async send(u: URL, init: RequestOptions): Promise<TransportResponse> {
+    const s = this.settings();
+    const method = init.method ?? 'GET';
+    const retries = method === 'GET' ? Math.max(0, s.retries ?? 2) : 0;
+    for (let attempt = 0; ; attempt++) {
+      await this.limiter.acquire(u.host, init.intervalMs ?? s.defaultIntervalMs, init.signal);
+      let res: TransportResponse;
+      try {
+        res = await this.slots.run(u.host, s.maxConcurrentPerHost ?? 2, () => this.raw(u, init));
+      } catch (e) {
+        if (attempt < retries && e instanceof FetchError && (e.code === 'NETWORK' || e.code === 'TIMEOUT') && !init.signal?.aborted) {
+          await sleep(this.retryDelay(attempt), init.signal);
+          continue;
+        }
+        throw e;
+      }
+      if (attempt < retries && RETRY_STATUS.has(res.status) && !this.challenge(res, u.host)) {
+        const after = Number(res.headers['retry-after']);
+        await sleep(Number.isFinite(after) && after > 0 && after <= 30 ? after * 1000 : this.retryDelay(attempt), init.signal);
+        continue;
+      }
+      return res;
+    }
+  }
+
+  private retryDelay(attempt: number): number {
+    return Math.min(15_000, this.retryBaseMs * 2 ** attempt) + Math.floor(Math.random() * Math.min(250, this.retryBaseMs));
   }
 
   private validate(url: string, policy: UrlPolicy): URL {

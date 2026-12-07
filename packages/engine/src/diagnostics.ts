@@ -1,5 +1,8 @@
 import type { Diagnostics, DiagnosticStep, ExtractionErrorCode } from './types';
 
+/** The field an operation's unlabelled rule steps belong to. */
+const OPERATION_FIELD: Record<string, string> = { chapter: 'content', chapterList: 'chapters' };
+
 export class DiagnosticsRecorder {
   readonly diagnostics: Diagnostics;
   private readonly started = Date.now();
@@ -22,8 +25,23 @@ export class DiagnosticsRecorder {
     this.diagnostics.sources[field] = strategy;
   }
 
+  /** Record that a source's own rule for `field` failed and another strategy was used instead. */
+  fallback(field: string, rule: string, used: string, reason: string): void {
+    const list = (this.diagnostics.fallbacks ??= []);
+    if (!list.some((f) => f.field === field)) list.push({ field, rule, used, reason });
+  }
+
   finish(): Diagnostics {
     this.diagnostics.durationMs = Date.now() - this.started;
+    // A field whose rule failed but which another strategy filled in is a fallback: the source
+    // still works, but its selectors no longer match the site, which usually means the site changed.
+    const defaultField = OPERATION_FIELD[this.diagnostics.operation];
+    for (const s of this.diagnostics.steps) {
+      if (s.ok || !s.strategy.startsWith('rule')) continue;
+      const field = s.field ?? defaultField;
+      const used = field ? this.diagnostics.sources[field] : undefined;
+      if (field && used && !used.startsWith('rule') && !used.startsWith('parser')) this.fallback(field, s.strategy, used, s.detail);
+    }
     return this.diagnostics;
   }
 }
