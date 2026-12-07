@@ -56,7 +56,9 @@ describe('crawler builder', () => {
     expect(env.folio.sources.list().some((s) => s.id.startsWith('built.'))).toBe(false);
 
     const info = await env.folio.builder.approve(b.id);
-    expect(info).toMatchObject({ origin: 'builder' });
+    expect(info).toMatchObject({ origin: 'builder', name: expect.stringMatching(/^Moonlit Library \(127\.0\.0\.1:\d+\)$/) });
+    // the generated rules are short selectors, not positional chains through the whole page
+    expect(r.final!.definition).not.toMatch(/ > .+ > .+ > /);
     const versions = env.folio.versions.list(info.id);
     expect(versions).toHaveLength(1);
     expect(versions[0]).toMatchObject({ origin: 'builder', validated: true, hasSnapshot: true, active: true });
@@ -67,6 +69,20 @@ describe('crawler builder', () => {
     expect(opened.novel.counts.total).toBe(r.discovery!.chapterCount);
     const audit = env.folio.audit.list().map((a) => a.action);
     expect(audit).toEqual(expect.arrayContaining(['build.start', 'build.ready', 'build.approve', 'crawler.builder']));
+  });
+
+  it('generates short, verified rules from the page analysis', async () => {
+    const { discover, heuristicDefinition } = await import('../src/builder/heuristics');
+    const { PageSnapshot } = await import('../src/index');
+    const d = await discover(env.folio.fetcher, novelUrl(), new PageSnapshot());
+    const { definition, notes } = heuristicDefinition(d, { id: 'built.test', name: 'T', baseUrl: env.site.origin, lang: 'en' });
+    const rules = JSON.stringify({ novel: definition.novel, chapterList: definition.chapterList, chapter: definition.chapter });
+    expect(rules).not.toMatch(/ > [^"]+ > [^"]+ > /); // no positional chains through the page
+    expect(definition.chapterList?.list).toBeDefined();
+    expect(definition.chapter?.content).toBe('div.text-left');
+    // a suggested rule that pointed at the wrong row was left out, and the report says why
+    expect(notes.join(' ')).toMatch(/Left out the suggested author rule/);
+    expect(definition.novel).not.toHaveProperty('author');
   });
 
   it('starts from a chapter link and finds the novel page', async () => {
@@ -81,6 +97,16 @@ describe('crawler builder', () => {
     expect(b.report!.error).toMatchObject({ code: 'ROBOTS_DISALLOWED' });
     await expect(env.folio.builder.approve(b.id)).rejects.toThrow(/only a finished build/);
     expect(() => env.folio.builder.start('not a url')).toThrow(/full address/);
+  });
+
+  it('marks builds that were running when Folio stopped as interrupted', async () => {
+    const { CrawlerBuilder } = await import('../src/index');
+    env.folio.db.run("INSERT INTO crawler_builds (url, host, status, stage, report, created_at, updated_at) VALUES ('https://x.example/n', 'x.example', 'running', 'test', ?, 'now', 'now')", JSON.stringify({ url: 'https://x.example/n', host: 'x.example', attempts: [], stages: [], ai: {} }));
+    const f = env.folio;
+    const restarted = new CrawlerBuilder(f.db, f.fetcher, f.sources, f.settings, f.ai, f.versions, f.audit, f.events);
+    const b = restarted.list().find((x) => x.host === 'x.example')!;
+    expect(b.status).toBe('failed');
+    expect(restarted.get(b.id)!.report!.error).toMatchObject({ code: 'INTERRUPTED' });
   });
 
   it('runs in the background and reports progress events', async () => {
@@ -217,6 +243,8 @@ describe('health and improvements', () => {
     expect(h.chapterDiscovery).toBe(1);
     expect(h.emptyChapterRate).toBe(0);
     expect(h.byOperation.chapter.avgRequests).toBeGreaterThanOrEqual(1);
+    // successful chapter calls say how much they read, including the page count
+    expect(env.folio.sources.logs(id).find((l) => l.operation === 'chapter' && l.code === 'OK')!.message).toMatch(/^words=\d+ paragraphs=\d+ pages=1$/);
     expect(h.lastValidationAt).not.toBeNull();
     expect(env.folio.maintenance.healthAll().map((x) => x.sourceId)).toContain(id);
   });

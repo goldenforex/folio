@@ -11,6 +11,7 @@
  * the same network rules as installed sources. Builds and their AI usage are audited.
  */
 import { CrawlerRegistry, normalizeHost, normalizeSourceUrl, serializeDefinition, type SourceDefinition } from '@folio/plugins';
+import { engine } from '@folio/engine';
 import { Database, json, now } from '../db/database';
 import type { EventBus } from '../events';
 import type { Fetcher } from '../net/fetcher';
@@ -77,7 +78,15 @@ export class CrawlerBuilder {
     private readonly versions: CrawlerVersions,
     private readonly audit: AuditService,
     private readonly events: EventBus
-  ) {}
+  ) {
+    // builds that were running when Folio last stopped will never finish: say so
+    for (const r of this.db.all<any>("SELECT id, report FROM crawler_builds WHERE status = 'running'")) {
+      const report = json<BuildReport | null>(r.report, null);
+      const message = 'Folio stopped before this build finished. Start it again.';
+      if (report) report.error = { code: 'INTERRUPTED', message };
+      this.db.run("UPDATE crawler_builds SET status = 'failed', stage = 'failed', error = ?, report = ?, updated_at = ? WHERE id = ?", message, report ? JSON.stringify(report) : null, now(), r.id);
+    }
+  }
 
   private row(r: any): BuildRecord {
     return {
@@ -190,6 +199,11 @@ export class CrawlerBuilder {
       stage('discover', 'Finding the novel page, its chapter list and sample chapters');
       const d: Discovery = await discover(this.fetcher, rec.url, snapshot, new CrawlerRegistry());
       base.lang = d.lang;
+      // name the crawler after the site ("Moonlit Library (moonlit.example)") when the site says its name
+      const novelPage = engine.parse(d.novelHtml, d.novelUrl);
+      const siteName = (novelPage.meta('og:site_name') ?? novelPage.document.querySelector('#site-title, .site-title')?.textContent ?? '').replace(/\s+/g, ' ').trim();
+      novelPage.dispose();
+      if (siteName && siteName.length <= 50 && siteName.toLowerCase() !== rec.host) base.name = `${siteName} (${rec.host})`.slice(0, 80);
       report.discovery = { novelUrl: d.novelUrl, chapterCount: d.chapters.length, samples: d.samples.map((s) => s.url), framework: d.framework, layoutCandidates: d.layoutCandidates, notes: d.notes };
 
       // 3. candidates

@@ -454,7 +454,8 @@ export class CrawlerMaintenance {
     // needless requests per chapter
     const chapterLogs = logs.filter((l) => l.operation === 'chapter' && l.ok && l.requests != null);
     const avgReq = chapterLogs.length ? chapterLogs.reduce((a, l) => a + l.requests, 0) / chapterLogs.length : 0;
-    const multiPage = chapterLogs.some((l) => /page 2/.test(l.diagnostics ?? '') && json<any>(l.diagnostics, {})?.steps?.some((s: any) => s.strategy === 'page 2' && s.ok));
+    // successful chapter calls log "pages=N": a chapter that really spans pages needs the extra requests
+    const multiPage = chapterLogs.some((l) => Number(/pages=(\d+)/.exec(l.message ?? '')?.[1] ?? 1) > 1 || json<any>(l.diagnostics, {})?.steps?.some((s: any) => s.strategy === 'page 2' && s.ok));
     if (chapterLogs.length >= 5 && avgReq >= 2 && !multiPage) {
       findings.push(`Reading a chapter takes ${avgReq.toFixed(1)} requests on average although no chapter spans several pages.`);
       ideas.push({ aim: 'requests', evidence: { avgRequests: avgReq }, patch: { label: 'Stop following in-chapter pagination', explanation: `Chapters made ${avgReq.toFixed(1)} requests each without any extra page being used.`, apply: (d) => ({ ...clone(d), chapter: { ...(d.chapter ?? {}), pagination: { auto: false } } }) } });

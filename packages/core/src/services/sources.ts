@@ -159,7 +159,7 @@ export function summarizeResult(operation: string, result: unknown): { text: str
     const suspect = nums.length >= 5 && back / (nums.length - 1) > 0.1 ? `chapter numbers go backwards ${back} times in ${nums.length}` : undefined;
     return { text: `chapters=${data.length}`, suspectOrder: suspect };
   }
-  if (operation === 'chapter' && data && typeof data.wordCount === 'number') return { text: `words=${data.wordCount} paragraphs=${data.paragraphs}` };
+  if (operation === 'chapter' && data && typeof data.wordCount === 'number') return { text: `words=${data.wordCount} paragraphs=${data.paragraphs} pages=${data.pages ?? 1}` };
   if (operation === 'novel' && data?.title) return { text: `title=${String(data.title).slice(0, 80)}` };
   return { text: '' };
 }

@@ -93,6 +93,65 @@ export function boilerplateInside(content: Element): string[] {
   return [...out].slice(0, 12);
 }
 
+/**
+ * A shorter selector for a rule that selects exactly the same elements on the page. Long
+ * positional chains ("body.x > div.y > div.z > h1") break when a site adds one wrapper; a short
+ * class- or id-based selector survives that. Attribute suffixes ("@src") are kept. Returns the
+ * rule unchanged when it is not a plain CSS selector or nothing shorter selects the same set.
+ */
+export function simplifySelector(page: Page, rule: string): string {
+  if (/^(xpath|meta|jsonld|json|regex|const):/.test(rule) || rule.startsWith('$')) return rule;
+  const m = /^(?:css:)?(.+?)(@[\w-]+)?$/.exec(rule);
+  if (!m || !m[1].includes('>')) return rule;
+  const [css, attr = ''] = [m[1].trim(), m[2]];
+  let original: Element[];
+  try {
+    original = Array.from(page.document.querySelectorAll(css));
+  } catch {
+    return rule;
+  }
+  if (!original.length) return rule;
+  const same = (cand: string) => {
+    try {
+      const got = Array.from(page.document.querySelectorAll(cand));
+      return got.length === original.length && got.every((e, i) => e === original[i]);
+    } catch {
+      return false;
+    }
+  };
+  const found: string[] = [];
+  // 1. the shortest tail of the chain that still selects the same elements
+  const steps = css.split('>').map((s) => s.trim());
+  for (let k = 1; k < steps.length; k++) {
+    const tail = steps.slice(-k).join(' > ');
+    // a bare tag ("h1", "img") may be unique on this page but not on the site's other pages
+    if (!/[.#]/.test(tail)) continue;
+    if (same(tail)) {
+      found.push(tail);
+      break;
+    }
+  }
+  // 2. one element: its own stable selector
+  if (original.length === 1) {
+    const s = stableSelector(original[0], page);
+    if (s && same(s)) found.push(s);
+  } else {
+    // 3. several elements (a chapter list): a stable selector for their common container + the last step
+    const lastStep = steps[steps.length - 1].split(/\s+/).pop()!;
+    let container: Element | null = original[0].parentElement;
+    while (container && !original.every((e) => container!.contains(e))) container = container.parentElement;
+    for (let el = container; el && el.tagName !== 'BODY'; el = el.parentElement) {
+      const s = stableSelector(el, page);
+      if (s && same(`${s} ${lastStep}`)) {
+        found.push(`${s} ${lastStep}`);
+        break;
+      }
+    }
+  }
+  if (!found.length) return rule;
+  return `${found.sort((a, b) => a.split('>').length - b.split('>').length || a.length - b.length)[0]}${attr}`;
+}
+
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Filters (paragraph regexes) that drop the given boilerplate lines. */
@@ -328,7 +387,7 @@ export function heuristicDefinition(d: Discovery, base: Base): { definition: Sou
           continue;
         }
         const want = auto[field === 'cover' ? 'coverUrl' : field];
-        if (norm(got) && norm(got) === norm(want)) novel[field] = rule;
+        if (norm(got) && norm(got) === norm(want)) novel[field] = typeof rule === 'string' ? simplifySelector(page, rule) : rule;
         else if (want) notes.push(`Left out the suggested ${field} rule: it gave "${norm(got).slice(0, 40)}" instead of "${norm(want).slice(0, 40)}".`);
       }
     } finally {
@@ -342,8 +401,14 @@ export function heuristicDefinition(d: Discovery, base: Base): { definition: Sou
   }
   if (Object.keys(novel).length) def.novel = novel as SourceDefinition['novel'];
   if (d.analysis.suggestedRules.chapterList) {
-    def.chapterList = { ...d.analysis.suggestedRules.chapterList, order: 'auto' };
-    notes.push(`Chapter links: ${String(d.analysis.suggestedRules.chapterList.list)}.`);
+    const list = d.analysis.suggestedRules.chapterList;
+    const novelPage = engine.parse(d.novelHtml, d.novelUrl);
+    try {
+      def.chapterList = { ...list, ...(typeof list.list === 'string' ? { list: simplifySelector(novelPage, list.list) } : {}), order: 'auto' };
+    } finally {
+      novelPage.dispose();
+    }
+    notes.push(`Chapter links: ${String(def.chapterList.list)}.`);
   }
   const ch = chapterRules(d);
   if (Object.keys(ch.rules).length) def.chapter = ch.rules;
